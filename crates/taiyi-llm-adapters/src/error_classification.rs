@@ -65,17 +65,38 @@ fn redact_secrets(value: &str) -> String {
 
 fn redact_prefixed_token(value: &str, prefix: &str) -> String {
     let mut output = String::with_capacity(value.len());
-    for token in value.split_inclusive(char::is_whitespace) {
-        let trimmed = token.trim_end();
-        let suffix = &token[trimmed.len()..];
-        if trimmed.starts_with(prefix) {
+    let mut index = 0;
+
+    while index < value.len() {
+        if value[index..].starts_with(prefix) {
             output.push_str("[REDACTED]");
-            output.push_str(suffix);
+            index += prefix.len();
+
+            while index < value.len() {
+                let ch = value[index..]
+                    .chars()
+                    .next()
+                    .expect("index is within string bounds");
+                if is_secret_delimiter(ch) {
+                    break;
+                }
+                index += ch.len_utf8();
+            }
         } else {
-            output.push_str(token);
+            let ch = value[index..]
+                .chars()
+                .next()
+                .expect("index is within string bounds");
+            output.push(ch);
+            index += ch.len_utf8();
         }
     }
+
     output
+}
+
+fn is_secret_delimiter(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | '}' | ']' | ')' | '\\')
 }
 
 fn redact_bearer_tokens(value: &str) -> String {

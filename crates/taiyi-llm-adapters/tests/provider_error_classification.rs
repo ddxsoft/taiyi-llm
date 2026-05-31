@@ -49,3 +49,17 @@ fn body_excerpt_is_bounded_and_redacts_common_secret_shapes() {
     assert!(!excerpt.contains("sk-live-secret"));
     assert!(!excerpt.contains("Bearer token-value"));
 }
+
+#[test]
+fn anthropic_error_excerpt_is_bounded_and_redacts_x_api_key_shape() {
+    let body = format!(
+        "{}{}",
+        r#"{"error":{"message":"bad anthropic key"},"x-api-key":"sk-ant-secret-value","details":""#,
+        "x".repeat(5000)
+    );
+    let excerpt = bounded_body_excerpt(&body, 4096);
+
+    assert!(excerpt.len() <= 4096);
+    assert!(!excerpt.contains("sk-ant-secret-value"));
+    assert!(!excerpt.contains("x-api-key\":\"sk-ant-secret-value"));
+}
