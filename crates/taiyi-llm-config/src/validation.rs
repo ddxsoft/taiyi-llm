@@ -1,8 +1,165 @@
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum RuntimeConfigError {}
+use std::collections::{BTreeMap, BTreeSet};
 
-pub fn validate_runtime_config(
-    _config: &crate::provider::LlmRuntimeConfig,
+use crate::{
+    LlmCapabilities, LlmProviderConfig, LlmProviderCredentialConfig, LlmRuntimeConfig,
+};
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum RuntimeConfigError {
+    #[error("duplicate provider id: {provider_id}")]
+    DuplicateProviderId { provider_id: String },
+    #[error("duplicate profile id: {profile_id}")]
+    DuplicateProfileId { profile_id: String },
+    #[error("profile {profile_id} has empty fallback chain")]
+    EmptyFallbackChain { profile_id: String },
+    #[error("profile {profile_id} has duplicate route id: {route_id}")]
+    DuplicateRouteId { profile_id: String, route_id: String },
+    #[error("profile {profile_id} route {route_id} references unknown provider {provider_id}")]
+    UnknownProviderId {
+        profile_id: String,
+        route_id: String,
+        provider_id: String,
+    },
+    #[error("profile {profile_id} references unknown fallback profile {fallback_profile_id}")]
+    UnknownFallbackProfileId {
+        profile_id: String,
+        fallback_profile_id: String,
+    },
+    #[error("profile fallback graph contains a cycle involving {profile_id}")]
+    FallbackProfileCycle { profile_id: String },
+    #[error("profile {profile_id} route {route_id} has no model and provider {provider_id} has no default model")]
+    MissingModel {
+        profile_id: String,
+        route_id: String,
+        provider_id: String,
+    },
+    #[error("profile {profile_id} requires capability {capability} not supported by provider {provider_id}")]
+    UnsupportedCapability {
+        profile_id: String,
+        provider_id: String,
+        capability: &'static str,
+    },
+    #[error("provider {provider_id} credential env list is empty")]
+    EmptyCredentialRefs { provider_id: String },
+}
+
+pub fn validate_runtime_config(config: &LlmRuntimeConfig) -> Result<(), RuntimeConfigError> {
+    let providers = validate_providers(config)?;
+    validate_profiles(config, &providers)?;
+    Ok(())
+}
+
+fn validate_providers(
+    config: &LlmRuntimeConfig,
+) -> Result<BTreeMap<&str, &LlmProviderConfig>, RuntimeConfigError> {
+    let mut providers = BTreeMap::new();
+    for provider in &config.providers {
+        if providers.insert(provider.id.as_str(), provider).is_some() {
+            return Err(RuntimeConfigError::DuplicateProviderId {
+                provider_id: provider.id.clone(),
+            });
+        }
+
+        if let LlmProviderCredentialConfig::Env { names } = &provider.credential {
+            if names.is_empty() {
+                return Err(RuntimeConfigError::EmptyCredentialRefs {
+                    provider_id: provider.id.clone(),
+                });
+            }
+        }
+    }
+    Ok(providers)
+}
+
+fn validate_profiles(
+    config: &LlmRuntimeConfig,
+    providers: &BTreeMap<&str, &LlmProviderConfig>,
 ) -> Result<(), RuntimeConfigError> {
+    let mut profile_ids = BTreeSet::new();
+    for profile in &config.profiles {
+        if !profile_ids.insert(profile.id.as_str()) {
+            return Err(RuntimeConfigError::DuplicateProfileId {
+                profile_id: profile.id.clone(),
+            });
+        }
+    }
+
+    for profile in &config.profiles {
+        if profile.routes.is_empty() {
+            return Err(RuntimeConfigError::EmptyFallbackChain {
+                profile_id: profile.id.clone(),
+            });
+        }
+
+        let mut route_ids = BTreeSet::new();
+        for route in &profile.routes {
+            if !route_ids.insert(route.route_id.as_str()) {
+                return Err(RuntimeConfigError::DuplicateRouteId {
+                    profile_id: profile.id.clone(),
+                    route_id: route.route_id.clone(),
+                });
+            }
+
+            let provider = providers.get(route.provider_id.as_str()).ok_or_else(|| {
+                RuntimeConfigError::UnknownProviderId {
+                    profile_id: profile.id.clone(),
+                    route_id: route.route_id.clone(),
+                    provider_id: route.provider_id.clone(),
+                }
+            })?;
+
+            if route.model.is_none() && provider.default_model.is_none() {
+                return Err(RuntimeConfigError::MissingModel {
+                    profile_id: profile.id.clone(),
+                    route_id: route.route_id.clone(),
+                    provider_id: provider.id.clone(),
+                });
+            }
+
+            validate_capabilities(
+                &profile.id,
+                &provider.id,
+                &profile.required_capabilities,
+                &provider.capabilities,
+            )?;
+        }
+
+        for fallback_profile_id in &profile.fallback_profile_ids {
+            if !profile_ids.contains(fallback_profile_id.as_str()) {
+                return Err(RuntimeConfigError::UnknownFallbackProfileId {
+                    profile_id: profile.id.clone(),
+                    fallback_profile_id: fallback_profile_id.clone(),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_capabilities(
+    profile_id: &str,
+    provider_id: &str,
+    required: &LlmCapabilities,
+    supported: &LlmCapabilities,
+) -> Result<(), RuntimeConfigError> {
+    let checks = [
+        ("text", required.text, supported.text),
+        ("tool_calling", required.tool_calling, supported.tool_calling),
+        ("json_object", required.json_object, supported.json_object),
+        ("streaming", required.streaming, supported.streaming),
+        ("vision", required.vision, supported.vision),
+    ];
+
+    for (capability, needs, has) in checks {
+        if needs && !has {
+            return Err(RuntimeConfigError::UnsupportedCapability {
+                profile_id: profile_id.to_string(),
+                provider_id: provider_id.to_string(),
+                capability,
+            });
+        }
+    }
+
     Ok(())
 }
