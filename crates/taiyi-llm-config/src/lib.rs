@@ -10,3 +10,8 @@ pub use provider::{
     LlmRuntimeConfig,
 };
 pub use validation::{validate_runtime_config, RuntimeConfigError};
+
+#[cfg(feature = "yaml")]
+pub fn parse_runtime_config_yaml(input: &str) -> Result<LlmRuntimeConfig, serde_yaml::Error> {
+    serde_yaml::from_str(input)
+}
