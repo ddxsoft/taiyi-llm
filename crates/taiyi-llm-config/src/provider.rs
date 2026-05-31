@@ -1,4 +1,7 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
+use taiyi_llm_reliable::{CredentialPool, CredentialRef};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,7 +28,7 @@ pub struct LlmProviderConfig {
     pub capabilities: LlmCapabilities,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum LlmProviderCredentialConfig {
     Env { names: Vec<String> },
@@ -33,9 +36,37 @@ pub enum LlmProviderCredentialConfig {
     None,
 }
 
+impl fmt::Debug for LlmProviderCredentialConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Env { names } => f.debug_struct("Env").field("names", names).finish(),
+            Self::InlineSecret { .. } => f.write_str("InlineSecret([REDACTED])"),
+            Self::None => f.write_str("None"),
+        }
+    }
+}
+
 impl Default for LlmProviderCredentialConfig {
     fn default() -> Self {
         Self::None
+    }
+}
+
+impl LlmProviderCredentialConfig {
+    pub fn to_credential_pool(&self) -> Result<CredentialPool, crate::RuntimeConfigError> {
+        let refs = match self {
+            Self::Env { names } => names
+                .iter()
+                .cloned()
+                .map(|name| CredentialRef::Env { name })
+                .collect(),
+            Self::InlineSecret { value } => vec![CredentialRef::InlineSecret {
+                value: value.clone(),
+            }],
+            Self::None => vec![CredentialRef::None],
+        };
+
+        Ok(CredentialPool::new(refs))
     }
 }
 
