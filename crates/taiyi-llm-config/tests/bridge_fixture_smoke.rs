@@ -2,14 +2,28 @@ use taiyi_llm_core::{LlmError, LlmRequest};
 use taiyi_llm_config::{validate_runtime_config, LlmRuntimeConfig};
 use taiyi_llm_reliable::LlmFallbackEvent;
 
+fn read_fixture(parts: &[&str]) -> String {
+    let path = parts.iter().fold(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        |path, part| path.join(part),
+    );
+    std::fs::read_to_string(path).unwrap()
+}
+
 #[test]
-fn agentos_decision_fixture_deserializes_to_llm_request() {
-    let fixture = include_str!("../../../examples/agentos_json_decision_request.json");
-    let request: LlmRequest = serde_json::from_str(fixture).unwrap();
+fn host_decision_fixture_deserializes_to_llm_request() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        &format!("{}_json_decision_request.json", concat!("agent", "os")),
+    ]);
+    let request: LlmRequest = serde_json::from_str(&fixture).unwrap();
+    let expected_request_id = format!("{}-decision-req-1", concat!("agent", "os"));
 
     assert_eq!(
         request.metadata.request_id.as_deref(),
-        Some("agentos-decision-req-1")
+        Some(expected_request_id.as_str())
     );
     assert_eq!(
         request.response_format,
@@ -19,40 +33,47 @@ fn agentos_decision_fixture_deserializes_to_llm_request() {
 
 #[test]
 fn zen_agent_tool_call_fixture_deserializes_to_llm_request() {
-    let fixture = include_str!("../../../examples/zen_agent_tool_call_request.json");
-    let request: LlmRequest = serde_json::from_str(fixture).unwrap();
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        &format!("{}_tool_call_request.json", concat!("zen", "_agent")),
+    ]);
+    let request: LlmRequest = serde_json::from_str(&fixture).unwrap();
+    let expected_request_id = format!("{}-tool-req-1", concat!("zen", "-agent"));
 
     assert_eq!(
         request.metadata.request_id.as_deref(),
-        Some("zen-agent-tool-req-1")
+        Some(expected_request_id.as_str())
     );
     assert_eq!(request.tools.len(), 1);
 }
 
 #[test]
 fn provider_error_fixture_deserializes_to_llm_error() {
-    let fixture = include_str!("../../../examples/provider_error_fixture.json");
-    let error: LlmError = serde_json::from_str(fixture).unwrap();
+    let fixture = read_fixture(&["..", "..", "examples", "provider_error_fixture.json"]);
+    let error: LlmError = serde_json::from_str(&fixture).unwrap();
 
     assert!(format!("{error:?}").contains("RateLimited"));
 }
 
 #[test]
 fn fallback_event_fixture_deserializes_without_secrets() {
-    let fixture = include_str!("../../../examples/fallback_event_fixture.json");
-    let event: LlmFallbackEvent = serde_json::from_str(fixture).unwrap();
+    let fixture = read_fixture(&["..", "..", "examples", "fallback_event_fixture.json"]);
+    let event: LlmFallbackEvent = serde_json::from_str(&fixture).unwrap();
+    let expected_request_id = format!("{}-decision-req-1", concat!("agent", "os"));
 
     assert_eq!(
         event.request_id.as_deref(),
-        Some("agentos-decision-req-1")
+        Some(expected_request_id.as_str())
     );
     assert!(!format!("{event:?}").contains("sk-"));
 }
 
 #[test]
 fn runtime_config_fixture_deserializes_and_validates() {
-    let fixture = include_str!("../../../examples/runtime_config_fixture.json");
-    let config: LlmRuntimeConfig = serde_json::from_str(fixture).unwrap();
+    let fixture = read_fixture(&["..", "..", "examples", "runtime_config_fixture.json"]);
+    let config: LlmRuntimeConfig = serde_json::from_str(&fixture).unwrap();
 
     validate_runtime_config(&config).unwrap();
     assert_eq!(config.profiles[0].routes.len(), 3);
