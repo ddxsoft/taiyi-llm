@@ -1,0 +1,14 @@
+{
+  "kind": "RouteFailed",
+  "request_id": "agentos-decision-req-1",
+  "route_id": "primary",
+  "provider_id": "openai-primary",
+  "model": "gpt-4o-mini",
+  "failure_kind": {
+    "RateLimited": {
+      "retry_after_ms": 2000
+    }
+  },
+  "attempt": 1,
+  "credential_rotated": true
+}

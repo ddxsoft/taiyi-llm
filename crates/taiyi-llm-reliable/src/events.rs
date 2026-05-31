@@ -1,14 +1,16 @@
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
+
 use crate::LlmRoute;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LlmFallbackEventKind {
     RouteFailed,
     FallbackSelected,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmFallbackEvent {
     pub kind: LlmFallbackEventKind,
     pub request_id: Option<String>,

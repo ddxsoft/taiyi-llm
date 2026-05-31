@@ -1,0 +1,50 @@
+{
+  "messages": [
+    {
+      "User": {
+        "content": [
+          {
+            "Text": "Find the project status for taiyi-llm v0.1."
+          }
+        ]
+      }
+    }
+  ],
+  "system": [
+    {
+      "Text": "You are the zen-agent chat model. Use tools when needed."
+    }
+  ],
+  "tools": [
+    {
+      "name": "lookup_project_status",
+      "description": "Lookup a project status by project id.",
+      "parameters": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "project_id"
+          ]
+        }
+      }
+    }
+  ],
+  "response_format": "Text",
+  "temperature": 0.2,
+  "max_tokens": 1024,
+  "metadata": {
+    "request_id": "zen-agent-tool-req-1",
+    "route_id": null,
+    "timeout_override_ms": 45000,
+    "cancellation": null,
+    "tags": {
+      "host": "zen-agent",
+      "fixture": "tool_call"
+    }
+  }
+}

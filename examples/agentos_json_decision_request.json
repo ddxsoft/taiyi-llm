@@ -1,0 +1,32 @@
+{
+  "messages": [
+    {
+      "User": {
+        "content": [
+          {
+            "Text": "Return a JSON decision for whether this task should proceed."
+          }
+        ]
+      }
+    }
+  ],
+  "system": [
+    {
+      "Text": "You are the AgentOS decision model. Respond with a JSON object."
+    }
+  ],
+  "tools": [],
+  "response_format": "JsonObject",
+  "temperature": 0.0,
+  "max_tokens": 512,
+  "metadata": {
+    "request_id": "agentos-decision-req-1",
+    "route_id": null,
+    "timeout_override_ms": 30000,
+    "cancellation": null,
+    "tags": {
+      "host": "agentos",
+      "fixture": "json_decision"
+    }
+  }
+}

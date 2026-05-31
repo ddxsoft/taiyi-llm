@@ -1,0 +1,14 @@
+{
+  "Provider": {
+    "kind": {
+      "RateLimited": {
+        "retry_after_ms": 2000
+      }
+    },
+    "provider_id": "openai-primary",
+    "model": "gpt-4o-mini",
+    "status": 429,
+    "body_excerpt": "rate limited by provider",
+    "retry_after_ms": 2000
+  }
+}

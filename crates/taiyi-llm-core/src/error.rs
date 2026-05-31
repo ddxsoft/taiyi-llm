@@ -1,4 +1,6 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LlmFailureKind {
     AuthMissing,
     AuthRejected,
@@ -35,7 +37,7 @@ impl LlmFailureKind {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
 pub enum LlmError {
     #[error("llm call failed: kind={kind:?}, provider={provider_id:?}, model={model:?}, status={status:?}")]
     Provider {
@@ -46,6 +48,7 @@ pub enum LlmError {
         body_excerpt: Option<String>,
         retry_after_ms: Option<u64>,
         #[source]
+        #[serde(skip)]
         source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
     },
 
