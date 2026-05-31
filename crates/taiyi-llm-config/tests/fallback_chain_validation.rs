@@ -86,3 +86,140 @@ fn empty_profile_routes_fail() {
         Err(RuntimeConfigError::EmptyFallbackChain { .. })
     ));
 }
+
+#[test]
+fn duplicate_profile_ids_fail() {
+    let config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![
+            profile("default", "openai-primary"),
+            profile("default", "openai-primary"),
+        ],
+    };
+
+    assert!(matches!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::DuplicateProfileId { .. })
+    ));
+}
+
+#[test]
+fn duplicate_route_ids_inside_profile_fail() {
+    let mut profile = profile("default", "openai-primary");
+    profile.routes.push(LlmProfileRouteConfig {
+        route_id: "primary".to_string(),
+        provider_id: "openai-primary".to_string(),
+        model: Some("gpt-test".to_string()),
+    });
+    let config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![profile],
+    };
+
+    assert!(matches!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::DuplicateRouteId { .. })
+    ));
+}
+
+#[test]
+fn unknown_fallback_profile_reference_fails() {
+    let mut profile = profile("default", "openai-primary");
+    profile.fallback_profile_ids.push("missing-profile".to_string());
+    let config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![profile],
+    };
+
+    assert!(matches!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::UnknownFallbackProfileId { .. })
+    ));
+}
+
+#[test]
+fn cyclic_profile_fallback_references_fail() {
+    let mut default_profile = profile("default", "openai-primary");
+    default_profile.fallback_profile_ids.push("backup".to_string());
+    let mut backup_profile = profile("backup", "openai-primary");
+    backup_profile.fallback_profile_ids.push("default".to_string());
+    let config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![default_profile, backup_profile],
+    };
+
+    assert!(matches!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::FallbackProfileCycle { .. })
+    ));
+}
+
+#[test]
+fn missing_route_model_and_provider_default_model_fails() {
+    let mut provider = provider("openai-primary");
+    provider.default_model = None;
+    let config = LlmRuntimeConfig {
+        providers: vec![provider],
+        profiles: vec![profile("default", "openai-primary")],
+    };
+
+    assert!(matches!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::MissingModel { .. })
+    ));
+}
+
+#[test]
+fn empty_env_credential_names_fail() {
+    let mut provider = provider("openai-primary");
+    provider.credential = LlmProviderCredentialConfig::Env { names: Vec::new() };
+    let config = LlmRuntimeConfig {
+        providers: vec![provider],
+        profiles: vec![profile("default", "openai-primary")],
+    };
+
+    assert!(matches!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::EmptyCredentialRefs { .. })
+    ));
+}
+
+#[test]
+fn required_tool_calling_capability_must_be_supported() {
+    let mut provider = provider("openai-primary");
+    provider.capabilities.tool_calling = false;
+    let mut profile = profile("default", "openai-primary");
+    profile.required_capabilities.tool_calling = true;
+    let config = LlmRuntimeConfig {
+        providers: vec![provider],
+        profiles: vec![profile],
+    };
+
+    assert!(matches!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::UnsupportedCapability {
+            capability: "tool_calling",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn required_json_object_capability_must_be_supported() {
+    let mut provider = provider("openai-primary");
+    provider.capabilities.json_object = false;
+    let mut profile = profile("default", "openai-primary");
+    profile.required_capabilities.json_object = true;
+    let config = LlmRuntimeConfig {
+        providers: vec![provider],
+        profiles: vec![profile],
+    };
+
+    assert!(matches!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::UnsupportedCapability {
+            capability: "json_object",
+            ..
+        })
+    ));
+}

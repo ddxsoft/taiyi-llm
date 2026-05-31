@@ -134,6 +134,61 @@ fn validate_profiles(
         }
     }
 
+    validate_fallback_profile_graph(config)?;
+
+    Ok(())
+}
+
+fn validate_fallback_profile_graph(config: &LlmRuntimeConfig) -> Result<(), RuntimeConfigError> {
+    let edges = config
+        .profiles
+        .iter()
+        .map(|profile| {
+            (
+                profile.id.as_str(),
+                profile
+                    .fallback_profile_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+
+    let mut visiting = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+
+    for profile in &config.profiles {
+        visit_profile(profile.id.as_str(), &edges, &mut visiting, &mut visited)?;
+    }
+
+    Ok(())
+}
+
+fn visit_profile<'a>(
+    profile_id: &'a str,
+    edges: &BTreeMap<&'a str, Vec<&'a str>>,
+    visiting: &mut BTreeSet<&'a str>,
+    visited: &mut BTreeSet<&'a str>,
+) -> Result<(), RuntimeConfigError> {
+    if visited.contains(profile_id) {
+        return Ok(());
+    }
+
+    if !visiting.insert(profile_id) {
+        return Err(RuntimeConfigError::FallbackProfileCycle {
+            profile_id: profile_id.to_string(),
+        });
+    }
+
+    if let Some(fallbacks) = edges.get(profile_id) {
+        for fallback in fallbacks {
+            visit_profile(fallback, edges, visiting, visited)?;
+        }
+    }
+
+    visiting.remove(profile_id);
+    visited.insert(profile_id);
     Ok(())
 }
 
