@@ -1,0 +1,133 @@
+use taiyi_llm_core::LlmFailureKind;
+
+pub fn parse_retry_after_ms(value: Option<&str>) -> Option<u64> {
+    value?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|seconds| seconds * 1_000)
+}
+
+pub fn classify_provider_error(
+    status: u16,
+    retry_after: Option<&str>,
+    body: &str,
+) -> LlmFailureKind {
+    let body = body.to_ascii_lowercase();
+
+    if contains_any(
+        &body,
+        &[
+            "context length",
+            "context_length",
+            "maximum context",
+            "too many tokens",
+        ],
+    ) {
+        return LlmFailureKind::ContextOverflow;
+    }
+
+    match status {
+        401 | 403 => LlmFailureKind::AuthRejected,
+        429 => LlmFailureKind::RateLimited {
+            retry_after_ms: parse_retry_after_ms(retry_after),
+        },
+        408 | 500 | 502 | 504 => LlmFailureKind::Transient,
+        503 => LlmFailureKind::ProviderOverloaded,
+        400 | 422 if contains_any(&body, &["schema", "invalid", "tool"]) => {
+            LlmFailureKind::InvalidRequest
+        }
+        400..=499 => LlmFailureKind::InvalidRequest,
+        _ => LlmFailureKind::NonRetryable,
+    }
+}
+
+pub fn bounded_body_excerpt(body: &str, max_chars: usize) -> String {
+    redact_secrets(body).chars().take(max_chars).collect()
+}
+
+fn contains_any(value: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| value.contains(needle))
+}
+
+fn redact_secrets(value: &str) -> String {
+    let mut redacted = value.to_string();
+    redacted = redact_prefixed_token(&redacted, "sk-");
+    redacted = redact_bearer_tokens(&redacted);
+
+    if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&redacted) {
+        redact_json_secrets(&mut json);
+        return json.to_string();
+    }
+
+    redacted
+}
+
+fn redact_prefixed_token(value: &str, prefix: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    for token in value.split_inclusive(char::is_whitespace) {
+        let trimmed = token.trim_end();
+        let suffix = &token[trimmed.len()..];
+        if trimmed.starts_with(prefix) {
+            output.push_str("[REDACTED]");
+            output.push_str(suffix);
+        } else {
+            output.push_str(token);
+        }
+    }
+    output
+}
+
+fn redact_bearer_tokens(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut words = value.split_whitespace().peekable();
+
+    while let Some(word) = words.next() {
+        if word.eq_ignore_ascii_case("Bearer") {
+            output.push_str("Bearer [REDACTED]");
+            let _ = words.next();
+        } else {
+            output.push_str(word);
+        }
+
+        if words.peek().is_some() {
+            output.push(' ');
+        }
+    }
+
+    if output.is_empty() {
+        value.to_string()
+    } else {
+        output
+    }
+}
+
+fn redact_json_secrets(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, value) in object {
+                if matches_secret_key(key) {
+                    *value = serde_json::Value::String("[REDACTED]".to_string());
+                } else {
+                    redact_json_secrets(value);
+                }
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for value in values {
+                redact_json_secrets(value);
+            }
+        }
+        serde_json::Value::String(value) => {
+            if value.starts_with("sk-") || value.to_ascii_lowercase().starts_with("bearer ") {
+                *value = "[REDACTED]".to_string();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn matches_secret_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    matches!(key.as_str(), "api_key" | "authorization" | "x-api-key")
+}
