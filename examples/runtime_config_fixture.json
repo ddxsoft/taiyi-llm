@@ -1,0 +1,140 @@
+{
+  "providers": [
+    {
+      "id": "openai-primary",
+      "kind": "open_ai_compatible",
+      "endpoint": "https://api.openai.com/v1",
+      "default_model": "gpt-4o-mini",
+      "credential": {
+        "type": "env",
+        "names": [
+          "OPENAI_API_KEY"
+        ]
+      },
+      "capabilities": {
+        "text": true,
+        "tool_calling": true,
+        "json_object": true,
+        "streaming": false,
+        "vision": false
+      }
+    },
+    {
+      "id": "anthropic-secondary",
+      "kind": "anthropic",
+      "endpoint": "https://api.anthropic.com",
+      "default_model": "claude-3-5-sonnet-latest",
+      "credential": {
+        "type": "env",
+        "names": [
+          "ANTHROPIC_API_KEY"
+        ]
+      },
+      "capabilities": {
+        "text": true,
+        "tool_calling": true,
+        "json_object": false,
+        "streaming": false,
+        "vision": false
+      }
+    },
+    {
+      "id": "ollama-local",
+      "kind": "ollama",
+      "endpoint": "http://localhost:11434",
+      "default_model": "llama3.1",
+      "credential": {
+        "type": "none"
+      },
+      "capabilities": {
+        "text": true,
+        "tool_calling": false,
+        "json_object": false,
+        "streaming": false,
+        "vision": false
+      }
+    },
+    {
+      "id": "static-deterministic",
+      "kind": "static",
+      "endpoint": null,
+      "default_model": "static-ok",
+      "credential": {
+        "type": "none"
+      },
+      "capabilities": {
+        "text": true,
+        "tool_calling": false,
+        "json_object": false,
+        "streaming": false,
+        "vision": false
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "default",
+      "routes": [
+        {
+          "route_id": "primary-openai",
+          "provider_id": "openai-primary",
+          "model": null
+        },
+        {
+          "route_id": "fallback-anthropic",
+          "provider_id": "anthropic-secondary",
+          "model": null
+        },
+        {
+          "route_id": "fallback-static",
+          "provider_id": "static-deterministic",
+          "model": null
+        }
+      ],
+      "fallback_profile_ids": [
+        "local-backup"
+      ],
+      "fallback_policy": {
+        "max_attempts_per_route": 2,
+        "base_backoff_ms": 25,
+        "max_backoff_ms": 250,
+        "suppress_ttl_ms": 30000,
+        "fallback_on_invalid_request": false,
+        "revert_after_ttl_ms": null
+      },
+      "required_capabilities": {
+        "text": true,
+        "tool_calling": false,
+        "json_object": false,
+        "streaming": false,
+        "vision": false
+      }
+    },
+    {
+      "id": "local-backup",
+      "routes": [
+        {
+          "route_id": "local-ollama",
+          "provider_id": "ollama-local",
+          "model": null
+        }
+      ],
+      "fallback_profile_ids": [],
+      "fallback_policy": {
+        "max_attempts_per_route": 1,
+        "base_backoff_ms": null,
+        "max_backoff_ms": null,
+        "suppress_ttl_ms": null,
+        "fallback_on_invalid_request": null,
+        "revert_after_ttl_ms": null
+      },
+      "required_capabilities": {
+        "text": true,
+        "tool_calling": false,
+        "json_object": false,
+        "streaming": false,
+        "vision": false
+      }
+    }
+  ]
+}

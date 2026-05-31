@@ -1,4 +1,5 @@
 use taiyi_llm_core::{LlmError, LlmRequest};
+use taiyi_llm_config::{validate_runtime_config, LlmRuntimeConfig};
 use taiyi_llm_reliable::LlmFallbackEvent;
 
 #[test]
@@ -46,4 +47,13 @@ fn fallback_event_fixture_deserializes_without_secrets() {
         Some("agentos-decision-req-1")
     );
     assert!(!format!("{event:?}").contains("sk-"));
+}
+
+#[test]
+fn runtime_config_fixture_deserializes_and_validates() {
+    let fixture = include_str!("../../../examples/runtime_config_fixture.json");
+    let config: LlmRuntimeConfig = serde_json::from_str(fixture).unwrap();
+
+    validate_runtime_config(&config).unwrap();
+    assert_eq!(config.profiles[0].routes.len(), 3);
 }
