@@ -228,6 +228,20 @@ struct OpenAiChoice {
 #[derive(Debug, serde::Deserialize)]
 struct OpenAiAssistantMessage {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<OpenAiResponseToolCall>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiResponseToolCall {
+    id: String,
+    function: OpenAiResponseFunctionCall,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiResponseFunctionCall {
+    name: String,
+    arguments: String,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -250,6 +264,17 @@ impl OpenAiChatResponse {
             .map(taiyi_llm_core::LlmContentBlock::Text)
             .into_iter()
             .collect();
+        let tool_calls = choice
+            .as_ref()
+            .map(|choice| {
+                choice
+                    .message
+                    .tool_calls
+                    .iter()
+                    .map(openai_response_tool_call)
+                    .collect()
+            })
+            .unwrap_or_default();
         let finish_reason = choice
             .and_then(|choice| choice.finish_reason)
             .map(openai_finish_reason);
@@ -257,7 +282,7 @@ impl OpenAiChatResponse {
         taiyi_llm_core::LlmResponse {
             message: taiyi_llm_core::LlmAssistantMessage {
                 content,
-                tool_calls: Vec::new(),
+                tool_calls,
             },
             usage: self.usage.map(|usage| taiyi_llm_core::LlmUsage {
                 input_tokens: usage.prompt_tokens,
@@ -271,6 +296,21 @@ impl OpenAiChatResponse {
                 json: None,
             }),
         }
+    }
+}
+
+fn openai_response_tool_call(tool_call: &OpenAiResponseToolCall) -> taiyi_llm_core::LlmToolCall {
+    let arguments_json = if tool_call.function.arguments.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(&tool_call.function.arguments)
+            .unwrap_or_else(|_| serde_json::json!({}))
+    };
+
+    taiyi_llm_core::LlmToolCall {
+        id: tool_call.id.clone(),
+        name: tool_call.function.name.clone(),
+        arguments_json,
     }
 }
 
