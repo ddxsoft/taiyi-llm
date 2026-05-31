@@ -115,6 +115,26 @@ fn agentos_provider_error_projection_fixture_deserializes_without_secrets() {
 }
 
 #[test]
+fn zen_agent_provider_error_projection_fixture_deserializes_without_operator_secret() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        &format!(
+            "{}_provider_error_projection_fixture.json",
+            concat!("zen", "_agent")
+        ),
+    ]);
+    let error: LlmError = serde_json::from_str(&fixture).unwrap();
+    let debug = format!("{error:?}");
+
+    assert!(debug.contains("AuthRejected"));
+    assert!(debug.contains("anthropic-secondary"));
+    assert!(!debug.contains("sk-"));
+    assert!(!debug.contains("x-api-key"));
+}
+
+#[test]
 fn fallback_event_fixture_deserializes_without_secrets() {
     let fixture = read_fixture(&["..", "..", "examples", "fallback_event_fixture.json"]);
     let event: LlmFallbackEvent = serde_json::from_str(&fixture).unwrap();

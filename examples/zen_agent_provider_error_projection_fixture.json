@@ -1,0 +1,10 @@
+{
+  "Provider": {
+    "kind": "AuthRejected",
+    "provider_id": "anthropic-secondary",
+    "model": "claude-3-5-sonnet-latest",
+    "status": 401,
+    "body_excerpt": "authentication rejected by provider",
+    "retry_after_ms": null
+  }
+}
