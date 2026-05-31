@@ -175,3 +175,41 @@ fn runtime_config_fixture_deserializes_and_validates() {
     validate_runtime_config(&config).unwrap();
     assert_eq!(config.profiles[0].routes.len(), 3);
 }
+
+#[test]
+fn agentos_runtime_config_projection_fixture_validates() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        &format!(
+            "{}_runtime_config_projection_fixture.json",
+            concat!("agent", "os")
+        ),
+    ]);
+    let config: LlmRuntimeConfig = serde_json::from_str(&fixture).unwrap();
+
+    validate_runtime_config(&config).unwrap();
+    assert_eq!(config.providers[0].id, "agentos-openai-primary");
+    assert_eq!(config.profiles[0].id, "orchestrator_strong");
+    assert_eq!(config.profiles[0].routes.len(), 2);
+}
+
+#[test]
+fn zen_agent_runtime_config_projection_fixture_validates() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        &format!(
+            "{}_runtime_config_projection_fixture.json",
+            concat!("zen", "_agent")
+        ),
+    ]);
+    let config: LlmRuntimeConfig = serde_json::from_str(&fixture).unwrap();
+
+    validate_runtime_config(&config).unwrap();
+    assert_eq!(config.providers[0].id, "zen-openai-active");
+    assert_eq!(config.profiles[0].id, "active-provider-profile");
+    assert!(config.profiles[0].required_capabilities.tool_calling);
+}

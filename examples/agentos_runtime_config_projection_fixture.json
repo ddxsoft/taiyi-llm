@@ -1,0 +1,72 @@
+{
+  "providers": [
+    {
+      "id": "agentos-openai-primary",
+      "kind": "open_ai_compatible",
+      "endpoint": "https://api.siliconflow.cn/v1",
+      "default_model": "deepseek-ai/DeepSeek-V3",
+      "credential": {
+        "type": "env",
+        "names": [
+          "AGENTOS_OPENAI_API_KEY"
+        ]
+      },
+      "capabilities": {
+        "text": true,
+        "tool_calling": false,
+        "json_object": true,
+        "streaming": false,
+        "vision": false
+      }
+    },
+    {
+      "id": "agentos-static-fallback",
+      "kind": "static",
+      "endpoint": null,
+      "default_model": "static-decision-ok",
+      "credential": {
+        "type": "none"
+      },
+      "capabilities": {
+        "text": true,
+        "tool_calling": false,
+        "json_object": true,
+        "streaming": false,
+        "vision": false
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "orchestrator_strong",
+      "routes": [
+        {
+          "route_id": "orchestrator-primary",
+          "provider_id": "agentos-openai-primary",
+          "model": null
+        },
+        {
+          "route_id": "orchestrator-static-fallback",
+          "provider_id": "agentos-static-fallback",
+          "model": null
+        }
+      ],
+      "fallback_profile_ids": [],
+      "fallback_policy": {
+        "max_attempts_per_route": 2,
+        "base_backoff_ms": 25,
+        "max_backoff_ms": 250,
+        "suppress_ttl_ms": 30000,
+        "fallback_on_invalid_request": false,
+        "revert_after_ttl_ms": null
+      },
+      "required_capabilities": {
+        "text": true,
+        "tool_calling": false,
+        "json_object": true,
+        "streaming": false,
+        "vision": false
+      }
+    }
+  ]
+}

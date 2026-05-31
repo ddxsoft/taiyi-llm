@@ -1,0 +1,75 @@
+{
+  "providers": [
+    {
+      "id": "zen-openai-active",
+      "kind": "open_ai_compatible",
+      "endpoint": "https://api.openai.com/v1",
+      "default_model": "gpt-4o-mini",
+      "credential": {
+        "type": "env",
+        "names": [
+          "ZEN_AGENT_OPENAI_API_KEY"
+        ]
+      },
+      "capabilities": {
+        "text": true,
+        "tool_calling": true,
+        "json_object": false,
+        "streaming": false,
+        "vision": false
+      }
+    },
+    {
+      "id": "zen-anthropic-fallback",
+      "kind": "anthropic",
+      "endpoint": "https://api.anthropic.com",
+      "default_model": "claude-3-5-sonnet-latest",
+      "credential": {
+        "type": "env",
+        "names": [
+          "ZEN_AGENT_ANTHROPIC_API_KEY"
+        ]
+      },
+      "capabilities": {
+        "text": true,
+        "tool_calling": true,
+        "json_object": false,
+        "streaming": false,
+        "vision": false
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "active-provider-profile",
+      "routes": [
+        {
+          "route_id": "active-openai-model",
+          "provider_id": "zen-openai-active",
+          "model": null
+        },
+        {
+          "route_id": "anthropic-tool-fallback",
+          "provider_id": "zen-anthropic-fallback",
+          "model": null
+        }
+      ],
+      "fallback_profile_ids": [],
+      "fallback_policy": {
+        "max_attempts_per_route": 2,
+        "base_backoff_ms": 50,
+        "max_backoff_ms": 500,
+        "suppress_ttl_ms": 30000,
+        "fallback_on_invalid_request": false,
+        "revert_after_ttl_ms": null
+      },
+      "required_capabilities": {
+        "text": true,
+        "tool_calling": true,
+        "json_object": false,
+        "streaming": false,
+        "vision": false
+      }
+    }
+  ]
+}
