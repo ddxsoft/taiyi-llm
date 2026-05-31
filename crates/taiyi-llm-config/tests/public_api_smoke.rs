@@ -1,0 +1,31 @@
+use taiyi_llm_config::{
+    LlmCapabilities, LlmProfileConfig, LlmProviderConfig, LlmProviderKind, LlmRuntimeConfig,
+};
+
+#[test]
+fn config_public_api_is_importable() {
+    let provider = LlmProviderConfig {
+        id: "openai-primary".to_string(),
+        kind: LlmProviderKind::OpenAiCompatible,
+        endpoint: Some("https://api.openai.com/v1".to_string()),
+        default_model: Some("gpt-4o-mini".to_string()),
+        credential: Default::default(),
+        capabilities: LlmCapabilities::default(),
+    };
+
+    let profile = LlmProfileConfig {
+        id: "agent-default".to_string(),
+        routes: Vec::new(),
+        fallback_profile_ids: Vec::new(),
+        fallback_policy: Default::default(),
+        required_capabilities: LlmCapabilities::default(),
+    };
+
+    let config = LlmRuntimeConfig {
+        providers: vec![provider],
+        profiles: vec![profile],
+    };
+
+    assert_eq!(config.providers.len(), 1);
+    assert_eq!(config.profiles.len(), 1);
+}

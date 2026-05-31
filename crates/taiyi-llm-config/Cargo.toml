@@ -6,4 +6,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml = { version = "0.9", optional = true }
 taiyi-llm-core = { path = "../taiyi-llm-core" }
+taiyi-llm-reliable = { path = "../taiyi-llm-reliable" }
+thiserror.workspace = true
+
+[features]
+default = []
+yaml = ["dep:serde_yaml"]
