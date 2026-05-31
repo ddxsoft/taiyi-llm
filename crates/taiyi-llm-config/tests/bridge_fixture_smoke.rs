@@ -1,4 +1,4 @@
-use taiyi_llm_core::{LlmError, LlmRequest};
+use taiyi_llm_core::{LlmError, LlmRequest, LlmResponse};
 use taiyi_llm_config::{validate_runtime_config, LlmRuntimeConfig};
 use taiyi_llm_reliable::LlmFallbackEvent;
 
@@ -59,6 +59,31 @@ fn zen_agent_tool_call_fixture_deserializes_to_llm_request() {
         Some(expected_request_id.as_str())
     );
     assert_eq!(request.tools.len(), 1);
+}
+
+#[test]
+fn zen_agent_tool_call_response_fixture_deserializes_to_llm_response() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        &format!(
+            "{}_tool_call_response_fixture.json",
+            concat!("zen", "_agent")
+        ),
+    ]);
+    let response: LlmResponse = serde_json::from_str(&fixture).unwrap();
+
+    assert_eq!(response.message.tool_calls.len(), 1);
+    assert_eq!(response.message.tool_calls[0].name, "lookup_project_status");
+    assert_eq!(
+        response.message.tool_calls[0].arguments_json["project_id"],
+        "taiyi-llm"
+    );
+    assert_eq!(
+        response.finish_reason,
+        Some(taiyi_llm_core::LlmFinishReason::ToolCalls)
+    );
 }
 
 #[test]

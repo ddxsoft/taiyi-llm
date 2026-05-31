@@ -1,0 +1,25 @@
+{
+  "message": {
+    "content": [],
+    "tool_calls": [
+      {
+        "id": "call_lookup_project_status_1",
+        "name": "lookup_project_status",
+        "arguments_json": {
+          "project_id": "taiyi-llm"
+        }
+      }
+    ]
+  },
+  "usage": {
+    "input_tokens": 42,
+    "output_tokens": 9,
+    "total_tokens": 51
+  },
+  "finish_reason": "ToolCalls",
+  "raw_provider_response": {
+    "provider_id": "openai-primary",
+    "body_excerpt": "assistant requested lookup_project_status tool call",
+    "json": null
+  }
+}
