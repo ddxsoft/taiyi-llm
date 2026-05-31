@@ -1,3 +1,10 @@
-//! Placeholder crate for the v0.1 workspace boundary.
-//!
-//! Real implementation is introduced by later v0.1 milestones.
+//! Provider adapters for the Taiyi shared LLM runtime.
+
+pub mod anthropic;
+pub mod error_classification;
+pub mod openai_compatible;
+pub mod static_driver;
+
+pub use anthropic::{AnthropicDriver, AnthropicDriverConfig};
+pub use openai_compatible::{OpenAiCompatibleDriver, OpenAiCompatibleDriverConfig};
+pub use static_driver::{StaticDriver, StaticDriverFixture};
