@@ -103,6 +103,26 @@ fn fallback_event_fixture_deserializes_without_secrets() {
 }
 
 #[test]
+fn agentos_fallback_event_projection_fixture_deserializes_for_persistence_sink() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        &format!(
+            "{}_fallback_event_projection_fixture.json",
+            concat!("agent", "os")
+        ),
+    ]);
+    let event: LlmFallbackEvent = serde_json::from_str(&fixture).unwrap();
+
+    assert_eq!(event.request_id.as_deref(), Some("agentos-model-run-req-1"));
+    assert_eq!(event.route_id, "orchestrator-primary");
+    assert_eq!(event.provider_id, "openai-primary");
+    assert!(event.failure_kind.is_some());
+    assert!(!format!("{event:?}").contains("sk-"));
+}
+
+#[test]
 fn runtime_config_fixture_deserializes_and_validates() {
     let fixture = read_fixture(&["..", "..", "examples", "runtime_config_fixture.json"]);
     let config: LlmRuntimeConfig = serde_json::from_str(&fixture).unwrap();

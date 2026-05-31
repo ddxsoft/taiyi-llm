@@ -1,0 +1,10 @@
+{
+  "kind": "RouteFailed",
+  "request_id": "agentos-model-run-req-1",
+  "route_id": "orchestrator-primary",
+  "provider_id": "openai-primary",
+  "model": "deepseek-ai/DeepSeek-V3",
+  "failure_kind": "ContextOverflow",
+  "attempt": 1,
+  "credential_rotated": false
+}
