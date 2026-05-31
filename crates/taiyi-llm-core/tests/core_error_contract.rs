@@ -1,0 +1,40 @@
+use taiyi_llm_core::{LlmError, LlmFailureKind};
+
+#[test]
+fn provider_error_display_uses_excerpt_not_secret_body() {
+    let err = LlmError::provider(
+        LlmFailureKind::AuthRejected,
+        Some("provider-a".to_string()),
+        Some("model-a".to_string()),
+        Some(401),
+        Some("redacted body excerpt".to_string()),
+        None,
+    );
+
+    let rendered = err.to_string();
+    assert!(rendered.contains("AuthRejected"));
+    assert!(rendered.contains("provider-a"));
+    assert!(!rendered.contains("sk-live-secret"));
+}
+
+#[test]
+fn rate_limited_kind_carries_retry_after() {
+    let kind = LlmFailureKind::RateLimited {
+        retry_after_ms: Some(2_000),
+    };
+
+    assert!(kind.is_credential_rotatable());
+    assert!(kind.is_retryable_within_route());
+}
+
+#[test]
+fn invalid_request_is_not_retryable_by_default() {
+    assert!(!LlmFailureKind::InvalidRequest.is_retryable_within_route());
+    assert!(!LlmFailureKind::UnsupportedFeature.is_retryable_within_route());
+}
+
+#[test]
+fn unsupported_error_has_stable_constructor() {
+    let err = LlmError::unsupported("streaming is not supported by this driver");
+    assert!(err.to_string().contains("unsupported"));
+}

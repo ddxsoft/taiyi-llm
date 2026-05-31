@@ -1,10 +1,90 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmFailureKind {
+    AuthMissing,
+    AuthRejected,
+    RateLimited { retry_after_ms: Option<u64> },
+    ContextOverflow,
+    Transient,
+    ProviderOverloaded,
+    InvalidRequest,
     UnsupportedFeature,
+    NonRetryable,
+}
+
+impl LlmFailureKind {
+    pub fn is_credential_rotatable(&self) -> bool {
+        matches!(self, Self::AuthRejected | Self::RateLimited { .. })
+    }
+
+    pub fn is_retryable_within_route(&self) -> bool {
+        matches!(
+            self,
+            Self::Transient | Self::ProviderOverloaded | Self::RateLimited { .. }
+        )
+    }
+
+    pub fn should_skip_to_next_route(&self) -> bool {
+        matches!(
+            self,
+            Self::AuthMissing
+                | Self::AuthRejected
+                | Self::RateLimited { .. }
+                | Self::ContextOverflow
+                | Self::NonRetryable
+        )
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum LlmError {
+    #[error("llm call failed: kind={kind:?}, provider={provider_id:?}, model={model:?}, status={status:?}")]
+    Provider {
+        kind: LlmFailureKind,
+        provider_id: Option<String>,
+        model: Option<String>,
+        status: Option<u16>,
+        body_excerpt: Option<String>,
+        retry_after_ms: Option<u64>,
+        #[source]
+        source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    },
+
     #[error("llm feature is unsupported: {message}")]
     Unsupported { message: String },
+
+    #[error("llm request was cancelled: {message}")]
+    Cancelled { message: String },
+}
+
+impl LlmError {
+    pub fn provider(
+        kind: LlmFailureKind,
+        provider_id: Option<String>,
+        model: Option<String>,
+        status: Option<u16>,
+        body_excerpt: Option<String>,
+        retry_after_ms: Option<u64>,
+    ) -> Self {
+        Self::Provider {
+            kind,
+            provider_id,
+            model,
+            status,
+            body_excerpt,
+            retry_after_ms,
+            source: None,
+        }
+    }
+
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self::Unsupported {
+            message: message.into(),
+        }
+    }
+
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self::Cancelled {
+            message: message.into(),
+        }
+    }
 }
