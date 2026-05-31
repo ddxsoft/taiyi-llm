@@ -1,7 +1,8 @@
 use taiyi_llm_config::{
-    LlmCapabilities, LlmProviderCredentialConfig, LlmProviderKind,
+    LlmCapabilities, LlmFallbackPolicyConfig, LlmProfileRouteConfig,
+    LlmProviderCredentialConfig, LlmProviderKind,
 };
-use taiyi_llm_reliable::{CredentialPool, CredentialRef};
+use taiyi_llm_reliable::{CredentialPool, CredentialRef, FallbackRevertPolicy, LlmFallbackPolicy};
 
 #[test]
 fn provider_config_expresses_v0_1_provider_kinds() {
@@ -64,4 +65,57 @@ fn inline_secret_credential_debug_is_redacted() {
 
     assert!(!debug.contains("sk-config-secret"));
     assert!(debug.contains("[REDACTED]"));
+}
+
+#[test]
+fn route_config_projects_to_runtime_route() {
+    let route_config = LlmProfileRouteConfig {
+        route_id: "primary".to_string(),
+        provider_id: "openai-primary".to_string(),
+        model: Some("gpt-4o-mini".to_string()),
+    };
+
+    let route = route_config.to_route("gpt-default").unwrap();
+
+    assert_eq!(route.route_id, "primary");
+    assert_eq!(route.provider_id, "openai-primary");
+    assert_eq!(route.model, "gpt-4o-mini");
+}
+
+#[test]
+fn route_config_uses_default_model_when_model_is_omitted() {
+    let route_config = LlmProfileRouteConfig {
+        route_id: "primary".to_string(),
+        provider_id: "openai-primary".to_string(),
+        model: None,
+    };
+
+    assert_eq!(
+        route_config.to_route("gpt-default").unwrap().model,
+        "gpt-default"
+    );
+}
+
+#[test]
+fn fallback_policy_config_projects_to_runtime_policy() {
+    let config = LlmFallbackPolicyConfig {
+        max_attempts_per_route: Some(3),
+        base_backoff_ms: Some(25),
+        max_backoff_ms: Some(250),
+        suppress_ttl_ms: Some(60_000),
+        fallback_on_invalid_request: Some(true),
+        revert_after_ttl_ms: Some(300_000),
+    };
+
+    let policy: LlmFallbackPolicy = config.into_policy();
+
+    assert_eq!(policy.max_attempts_per_route, 3);
+    assert_eq!(policy.base_backoff_ms, 25);
+    assert_eq!(policy.max_backoff_ms, 250);
+    assert_eq!(policy.suppress_ttl_ms, 60_000);
+    assert!(policy.fallback_on_invalid_request);
+    assert_eq!(
+        policy.revert_policy,
+        FallbackRevertPolicy::AfterTtlMs(300_000)
+    );
 }
