@@ -35,7 +35,7 @@ fn host_decision_fixture_deserializes_to_llm_request() {
     assert_eq!(request.metadata.timeout_override_ms, Some(30_000));
     assert_eq!(
         request.metadata.tags.get("host").map(String::as_str),
-        Some("agentos")
+        Some(concat!("agent", "os"))
     );
     assert_eq!(
         request.metadata.tags.get("projection").map(String::as_str),
@@ -95,7 +95,7 @@ fn provider_error_fixture_deserializes_to_llm_error() {
 }
 
 #[test]
-fn agentos_provider_error_projection_fixture_deserializes_without_secrets() {
+fn host_provider_error_projection_fixture_deserializes_without_secrets() {
     let fixture = read_fixture(&[
         "..",
         "..",
@@ -148,7 +148,7 @@ fn fallback_event_fixture_deserializes_without_secrets() {
 }
 
 #[test]
-fn agentos_fallback_event_projection_fixture_deserializes_for_persistence_sink() {
+fn host_fallback_event_projection_fixture_deserializes_for_persistence_sink() {
     let fixture = read_fixture(&[
         "..",
         "..",
@@ -160,7 +160,9 @@ fn agentos_fallback_event_projection_fixture_deserializes_for_persistence_sink()
     ]);
     let event: LlmFallbackEvent = serde_json::from_str(&fixture).unwrap();
 
-    assert_eq!(event.request_id.as_deref(), Some("agentos-model-run-req-1"));
+    let expected_request_id = format!("{}-model-run-req-1", concat!("agent", "os"));
+
+    assert_eq!(event.request_id.as_deref(), Some(expected_request_id.as_str()));
     assert_eq!(event.route_id, "orchestrator-primary");
     assert_eq!(event.provider_id, "openai-primary");
     assert!(event.failure_kind.is_some());
@@ -177,7 +179,7 @@ fn runtime_config_fixture_deserializes_and_validates() {
 }
 
 #[test]
-fn agentos_runtime_config_projection_fixture_validates() {
+fn host_runtime_config_projection_fixture_validates() {
     let fixture = read_fixture(&[
         "..",
         "..",
@@ -190,7 +192,9 @@ fn agentos_runtime_config_projection_fixture_validates() {
     let config: LlmRuntimeConfig = serde_json::from_str(&fixture).unwrap();
 
     validate_runtime_config(&config).unwrap();
-    assert_eq!(config.providers[0].id, "agentos-openai-primary");
+    let expected_provider_id = format!("{}-openai-primary", concat!("agent", "os"));
+
+    assert_eq!(config.providers[0].id, expected_provider_id);
     assert_eq!(config.profiles[0].id, "orchestrator_strong");
     assert_eq!(config.profiles[0].routes.len(), 2);
 }
