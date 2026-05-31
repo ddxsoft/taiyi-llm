@@ -1,5 +1,326 @@
-#[derive(Debug, Clone)]
-pub struct OpenAiCompatibleDriverConfig;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
-pub struct OpenAiCompatibleDriver;
+pub struct OpenAiCompatibleDriverConfig {
+    pub provider_id: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    pub timeout_ms: u64,
+    pub response_excerpt_chars: usize,
+}
+
+#[derive(Clone)]
+pub struct OpenAiCompatibleDriver {
+    config: OpenAiCompatibleDriverConfig,
+    client: reqwest::Client,
+}
+
+impl std::fmt::Debug for OpenAiCompatibleDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiCompatibleDriver")
+            .field("provider_id", &self.config.provider_id)
+            .field("base_url", &self.config.base_url)
+            .field("model", &self.config.model)
+            .field(
+                "api_key",
+                &self.config.api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("timeout_ms", &self.config.timeout_ms)
+            .field(
+                "response_excerpt_chars",
+                &self.config.response_excerpt_chars,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl OpenAiCompatibleDriver {
+    pub fn new(config: OpenAiCompatibleDriverConfig) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(config.timeout_ms))
+            .build()
+            .expect("reqwest client configuration should be valid");
+
+        Self { config, client }
+    }
+}
+
+#[async_trait::async_trait]
+impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
+    async fn complete(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
+        let url = format!(
+            "{}/chat/completions",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let body = self.request_body(req);
+        let mut request = self.client.post(url).json(&body);
+
+        if let Some(api_key) = &self.config.api_key {
+            request = request.bearer_auth(api_key);
+        }
+
+        let response = request
+            .send()
+            .await
+            .map_err(|err| taiyi_llm_core::LlmError::Provider {
+                kind: taiyi_llm_core::LlmFailureKind::Transient,
+                provider_id: Some(self.config.provider_id.clone()),
+                model: Some(self.config.model.clone()),
+                status: None,
+                body_excerpt: None,
+                retry_after_ms: None,
+                source: Some(Box::new(err)),
+            })?;
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let response_text =
+            response
+                .text()
+                .await
+                .map_err(|err| taiyi_llm_core::LlmError::Provider {
+                    kind: taiyi_llm_core::LlmFailureKind::Transient,
+                    provider_id: Some(self.config.provider_id.clone()),
+                    model: Some(self.config.model.clone()),
+                    status: Some(status.as_u16()),
+                    body_excerpt: None,
+                    retry_after_ms: None,
+                    source: Some(Box::new(err)),
+                })?;
+
+        if !status.is_success() {
+            let kind = crate::error_classification::classify_provider_error(
+                status.as_u16(),
+                retry_after.as_deref(),
+                &response_text,
+            );
+            return Err(taiyi_llm_core::LlmError::provider(
+                kind.clone(),
+                Some(self.config.provider_id.clone()),
+                Some(self.config.model.clone()),
+                Some(status.as_u16()),
+                Some(crate::error_classification::bounded_body_excerpt(
+                    &response_text,
+                    self.config.response_excerpt_chars,
+                )),
+                retry_after_ms(&kind),
+            ));
+        }
+
+        let body: OpenAiChatResponse = serde_json::from_str(&response_text).map_err(|err| {
+            taiyi_llm_core::LlmError::Provider {
+                kind: taiyi_llm_core::LlmFailureKind::NonRetryable,
+                provider_id: Some(self.config.provider_id.clone()),
+                model: Some(self.config.model.clone()),
+                status: Some(status.as_u16()),
+                body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
+                    &response_text,
+                    self.config.response_excerpt_chars,
+                )),
+                retry_after_ms: None,
+                source: Some(Box::new(err)),
+            }
+        })?;
+
+        Ok(body.into_llm_response(
+            self.config.provider_id.clone(),
+            crate::error_classification::bounded_body_excerpt(
+                &response_text,
+                self.config.response_excerpt_chars,
+            ),
+        ))
+    }
+}
+
+impl OpenAiCompatibleDriver {
+    fn request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+        let mut messages = Vec::new();
+
+        if let Some(system) = req.system {
+            messages.push(serde_json::json!({
+                "role": "system",
+                "content": text_from_blocks(&system),
+            }));
+        }
+
+        for message in req.messages {
+            messages.push(match message {
+                taiyi_llm_core::LlmMessage::User { content } => serde_json::json!({
+                    "role": "user",
+                    "content": text_from_blocks(&content),
+                }),
+                taiyi_llm_core::LlmMessage::Assistant {
+                    content,
+                    tool_calls,
+                } => {
+                    let content = content
+                        .as_ref()
+                        .map(|content| serde_json::Value::String(text_from_blocks(content)))
+                        .unwrap_or(serde_json::Value::Null);
+                    serde_json::json!({
+                        "role": "assistant",
+                        "content": content,
+                        "tool_calls": tool_calls.into_iter().map(openai_tool_call).collect::<Vec<_>>(),
+                    })
+                }
+                taiyi_llm_core::LlmMessage::Tool {
+                    tool_call_id,
+                    content,
+                } => serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": tool_call_id,
+                    "content": text_from_blocks(&content),
+                }),
+            });
+        }
+
+        let mut body = serde_json::json!({
+            "model": self.config.model,
+            "messages": messages,
+        });
+
+        let object = body.as_object_mut().expect("request body is an object");
+        if !req.tools.is_empty() {
+            object.insert(
+                "tools".to_string(),
+                serde_json::Value::Array(req.tools.into_iter().map(openai_tool).collect()),
+            );
+        }
+        if let Some(temperature) = req.temperature {
+            object.insert("temperature".to_string(), serde_json::json!(temperature));
+        }
+        if let Some(max_tokens) = req.max_tokens {
+            object.insert("max_tokens".to_string(), serde_json::json!(max_tokens));
+        }
+        if matches!(
+            req.response_format,
+            Some(taiyi_llm_core::LlmResponseFormat::JsonObject)
+        ) {
+            object.insert(
+                "response_format".to_string(),
+                serde_json::json!({ "type": "json_object" }),
+            );
+        }
+
+        body
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiChatResponse {
+    choices: Vec<OpenAiChoice>,
+    usage: Option<OpenAiUsage>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiChoice {
+    message: OpenAiAssistantMessage,
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiAssistantMessage {
+    content: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiUsage {
+    prompt_tokens: Option<u32>,
+    completion_tokens: Option<u32>,
+    total_tokens: Option<u32>,
+}
+
+impl OpenAiChatResponse {
+    fn into_llm_response(
+        self,
+        provider_id: String,
+        body_excerpt: String,
+    ) -> taiyi_llm_core::LlmResponse {
+        let choice = self.choices.into_iter().next();
+        let content = choice
+            .as_ref()
+            .and_then(|choice| choice.message.content.clone())
+            .map(taiyi_llm_core::LlmContentBlock::Text)
+            .into_iter()
+            .collect();
+        let finish_reason = choice
+            .and_then(|choice| choice.finish_reason)
+            .map(openai_finish_reason);
+
+        taiyi_llm_core::LlmResponse {
+            message: taiyi_llm_core::LlmAssistantMessage {
+                content,
+                tool_calls: Vec::new(),
+            },
+            usage: self.usage.map(|usage| taiyi_llm_core::LlmUsage {
+                input_tokens: usage.prompt_tokens,
+                output_tokens: usage.completion_tokens,
+                total_tokens: usage.total_tokens,
+            }),
+            finish_reason,
+            raw_provider_response: Some(taiyi_llm_core::RawProviderResponse {
+                provider_id,
+                body_excerpt,
+                json: None,
+            }),
+        }
+    }
+}
+
+fn text_from_blocks(blocks: &[taiyi_llm_core::LlmContentBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            taiyi_llm_core::LlmContentBlock::Text(text)
+            | taiyi_llm_core::LlmContentBlock::Thinking(text) => Some(text.as_str()),
+            taiyi_llm_core::LlmContentBlock::Image { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn openai_tool_call(tool_call: taiyi_llm_core::LlmToolCall) -> serde_json::Value {
+    serde_json::json!({
+        "id": tool_call.id,
+        "type": "function",
+        "function": {
+            "name": tool_call.name,
+            "arguments": tool_call.arguments_json.to_string(),
+        },
+    })
+}
+
+fn openai_tool(tool: taiyi_llm_core::LlmTool) -> serde_json::Value {
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters.schema,
+        },
+    })
+}
+
+fn openai_finish_reason(reason: String) -> taiyi_llm_core::LlmFinishReason {
+    match reason.as_str() {
+        "stop" => taiyi_llm_core::LlmFinishReason::Stop,
+        "length" => taiyi_llm_core::LlmFinishReason::Length,
+        "tool_calls" => taiyi_llm_core::LlmFinishReason::ToolCalls,
+        "content_filter" => taiyi_llm_core::LlmFinishReason::ContentFilter,
+        _ => taiyi_llm_core::LlmFinishReason::Other(reason),
+    }
+}
+
+fn retry_after_ms(kind: &taiyi_llm_core::LlmFailureKind) -> Option<u64> {
+    match kind {
+        taiyi_llm_core::LlmFailureKind::RateLimited { retry_after_ms } => *retry_after_ms,
+        _ => None,
+    }
+}
