@@ -1,0 +1,183 @@
+# 宿主依赖与接入指南（taiyi-llm v0.2）
+
+> 日期：2026-05-31  
+> 状态：Implemented  
+> 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
+
+## 1. 依赖策略（团队默认）
+
+| 场景 | 方式 | 是否提交 Git |
+| --- | --- | --- |
+| CI / 生产 / 日常开发默认 | **Git tag** + `Cargo.lock` pin commit | 是（`Cargo.toml` + lockfile） |
+| 本机同时改 `taiyi-llm` 与宿主 | **`[patch]`** 覆盖为 path | 否（仅个人/本机 `.cargo/config.toml`） |
+| 多消费者 + 合规发版（未来） | 私有 registry | 待定 |
+
+原则：
+
+- **禁止**在宿主 `Cargo.toml` 长期写 `branch = "main"`。
+- 两个宿主**可以** pin 不同 tag（例如 zen 已升 `v0.2.0`，AgentOS 仍 `v0.1.x`）。
+- `taiyi-llm` **不**依赖 AgentOS / zen-agent；bridge 在宿主 repo。
+
+### 1.1 Git 源 URL
+
+将下面占位 URL 换成你们实际的 remote（与 `workspace.package.repository` 一致）：
+
+```text
+https://github.com/taiyi-soft/taiyi-llm.git
+```
+
+打 tag 示例（在 `taiyi-llm` 仓库维护者执行）：
+
+```powershell
+git tag -a v0.2.0 -m "taiyi-llm v0.2.0 host provider migration"
+git push origin v0.2.0
+```
+
+Tag 命名：`v{major}.{minor}.{patch}`，与 crate version 对齐。
+
+## 2. 宿主 workspace 依赖（提交到 Git）
+
+在宿主根 `Cargo.toml` 的 `[workspace.dependencies]` 中集中声明（完整片段见 `docs/operations/templates/host-workspace-dependencies.toml.example`）：
+
+```toml
+taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+```
+
+bridge crate 的 `Cargo.toml`：
+
+```toml
+[dependencies]
+taiyi-llm-core = { workspace = true }
+taiyi-llm-reliable = { workspace = true }
+taiyi-llm-adapters = { workspace = true }
+taiyi-llm-config = { workspace = true }
+```
+
+首次接入或 bump tag 后，在宿主仓库执行 `cargo update -p taiyi-llm-core`（或 `cargo build`）以刷新 `Cargo.lock` 中的 git commit。
+
+## 3. 本机 path 覆盖（不提交）
+
+推荐目录布局：
+
+```text
+taiyi-soft/
+├── taiyi-llm/
+├── tyagent-os/          # AgentOS
+└── zen-agent/
+```
+
+复制仓库根目录的 `.cargo/config.toml.example` 为宿主或本机全局 `.cargo/config.toml`，按实际路径调整 `path`。
+
+效果：团队默认仍解析 **Git tag**；本机 `[patch]` 把同一 git 源下的 crate 指到本地 checkout，改共享库即时编译。
+
+## 4. Bridge crate 建议结构
+
+bridge **放在宿主仓库**，不要放进 `taiyi-llm`：
+
+```text
+# AgentOS
+crates/agentos-llm-bridge/
+  src/lib.rs          # ModelRunner impl
+  src/project.rs      # ModelRequest <-> LlmRequest
+  src/factory.rs      # LlmDriverFactory -> OpenAi/Anthropic/Static
+  src/events.rs       # LlmFallbackEventSink -> model_runs
+
+# zen-agent
+crates/zen-agent-llm-bridge/
+  src/lib.rs          # ChatModelPort impl
+  src/project.rs      # ChatCompletionRequest <-> LlmRequest
+  src/factory.rs
+  src/events.rs       # -> runtime events
+  src/stream.rs       # v0.3+ streaming validation，v0.2 不产品化
+```
+
+### 4.1 推荐运行时组装
+
+1. 宿主从自有存储**投影** `LlmRuntimeConfig`（AgentOS YAML → config；zen SQLite profile → config）。
+2. 宿主实现 `LlmDriverFactory`（按 route 选 adapter + `CredentialPool`）。
+3. 用 `ReliableLlmDriverBuilder` 包装为 `Arc<dyn LlmDriver>`，注入宿主 `LlmFallbackEventSink`。
+4. bridge 的 Port 方法：`project in` → `driver.complete` / `stream` → `project out`。
+
+配置校验在宿主侧调用 `taiyi_llm_config::validate_runtime_config`，**不要**在 `taiyi-llm` 内读宿主 DB/YAML。
+
+### 4.2 AgentOS 特有（留在 bridge / AgentOS）
+
+- `response_format: json_object` 等 decision 字段
+- `LlmResponse` → `ModelResult` 的 **JSON 解析**
+- `model_runs` / attempts / events 持久化
+- v0.2 只要求非流式 `complete()` 主路径，不必接 stream
+
+### 4.3 zen-agent 特有（留在 bridge / zen-agent）
+
+- `LlmError` → `NormalizedProviderError`（如需 `operator_note`）
+- streaming 与 TUI/CLI 增量展示留到 v0.3+
+- trust / readiness / profile store 不变，仅启动时投影 config
+
+## 5. 契约测试与 fixtures
+
+`taiyi-llm` 提供稳定 JSON 样例（非 bridge 实现）：
+
+| 文件 | 用途 |
+| --- | --- |
+| `examples/runtime_config_fixture.json` | runtime 投影形状 |
+| `examples/agentos_json_decision_request.json` | AgentOS → `LlmRequest` |
+| `examples/agentos_provider_error_projection_fixture.json` | AgentOS provider error projection 输入 |
+| `examples/agentos_fallback_event_projection_fixture.json` | AgentOS fallback event sink 投影输入 |
+| `examples/agentos_runtime_config_projection_fixture.json` | AgentOS YAML/profile → `LlmRuntimeConfig` 投影形状 |
+| `examples/zen_agent_tool_call_request.json` | zen-agent → `LlmRequest` |
+| `examples/zen_agent_tool_call_response_fixture.json` | `LlmResponse` → zen-agent tool call result 投影输入 |
+| `examples/zen_agent_provider_error_projection_fixture.json` | `LlmError` → zen-agent normalized provider error 投影输入 |
+| `examples/zen_agent_runtime_config_projection_fixture.json` | zen-agent ProviderProfile → `LlmRuntimeConfig` 投影形状 |
+| `examples/provider_error_fixture.json` | 错误分类 |
+| `examples/fallback_event_fixture.json` | fallback 事件 |
+
+宿主 bridge 集成测试可：
+
+- 从 path 依赖 checkout 读取（开发期 patch），或
+- 将 fixture 拷贝进宿主 `tests/fixtures/`（CI 不依赖同级目录）。
+
+参考冒烟：`cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q`。
+
+## 6. 升级与回滚
+
+### 升级 `taiyi-llm`
+
+1. 阅读 `taiyi-llm` release notes / migration（破坏性变更会标 semver）。
+2. 宿主 `Cargo.toml` bump `tag = "v0.2.x"`。
+3. `cargo update` + 跑 bridge 与 Port 集成测试。
+4. 分别合并 AgentOS / zen-agent PR（允许不同步）。
+
+### 回滚
+
+1. 将 `tag` 改回上一已知良好版本（例如 `v0.1.x` 或 `v0.2.0`）。
+2. `cargo update` 刷新 lockfile。
+3. bridge 代码仍在宿主 repo，通常无需回滚宿主 DB。
+
+详见 [回滚边界](../architecture/v0.1/2026-05-31-taiyi-llm-v0.1-rollback-boundary.md)。
+
+## 7. CI 建议（宿主仓库）
+
+```powershell
+# 确认 lockfile 中 taiyi-llm git 源与允许 tag 一致（可用脚本或 review checklist）
+cargo build --workspace
+cargo test -p agentos-llm-bridge -q   # AgentOS
+cargo test -p zen-agent-llm-bridge -q # zen-agent
+```
+
+可选：在 CI 中 **不要** 使用 `[patch]`，保证与生产一致的可复现构建。
+
+## 8. 明确不做
+
+- 不在 `taiyi-llm` 实现 `ModelRunner` / `ChatModelPort`
+- 不把宿主 `Cargo.toml` 默认写成 `path = "../taiyi-llm/..."`
+- 不在共享层做 tool 执行、会话审批、TUI、`model_runs` 落盘
+
+## 9. 相关文档
+
+- v0.2 设计：`docs/architecture/v0.2/2026-05-31-taiyi-llm-v0.2-design.md`
+- v0.2 Bridge 边界：`docs/architecture/v0.2/2026-05-31-taiyi-llm-v0.2-bridge-boundary-notes.md`
+- v0.1 Bridge 边界：`docs/architecture/v0.1/2026-05-31-taiyi-llm-v0.1-bridge-boundary-notes.md`
+- 依赖模板：`docs/operations/templates/host-workspace-dependencies.toml.example`

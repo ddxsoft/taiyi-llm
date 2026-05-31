@@ -1,0 +1,16 @@
+# 复制到 AgentOS 或 zen-agent 根 Cargo.toml 的 [workspace.dependencies] 段。
+# 将 TAIYI_LLM_GIT_URL 与 tag 换成实际值；提交后由 Cargo.lock pin commit。
+
+# --- begin taiyi-llm (git tag) ---
+taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+# --- end taiyi-llm ---
+
+# bridge crate Cargo.toml 示例：
+# [dependencies]
+# taiyi-llm-core = { workspace = true }
+# taiyi-llm-adapters = { workspace = true }
+# taiyi-llm-reliable = { workspace = true }
+# taiyi-llm-config = { workspace = true }
