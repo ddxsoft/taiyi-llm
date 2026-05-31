@@ -1,0 +1,10 @@
+{
+  "Provider": {
+    "kind": "ContextOverflow",
+    "provider_id": "openai-primary",
+    "model": "deepseek-ai/DeepSeek-V3",
+    "status": 400,
+    "body_excerpt": "context length exceeded while building AgentOS decision request",
+    "retry_after_ms": null
+  }
+}
