@@ -29,6 +29,18 @@ fn host_decision_fixture_deserializes_to_llm_request() {
         request.response_format,
         Some(taiyi_llm_core::LlmResponseFormat::JsonObject)
     );
+    assert_eq!(request.tools.len(), 0);
+    assert_eq!(request.temperature, Some(0.0));
+    assert_eq!(request.max_tokens, Some(512));
+    assert_eq!(request.metadata.timeout_override_ms, Some(30_000));
+    assert_eq!(
+        request.metadata.tags.get("host").map(String::as_str),
+        Some("agentos")
+    );
+    assert_eq!(
+        request.metadata.tags.get("projection").map(String::as_str),
+        Some("model_request_to_llm_request")
+    );
 }
 
 #[test]

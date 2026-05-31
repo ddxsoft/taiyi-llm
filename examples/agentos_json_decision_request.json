@@ -26,7 +26,8 @@
     "cancellation": null,
     "tags": {
       "host": "agentos",
-      "fixture": "json_decision"
+      "fixture": "json_decision",
+      "projection": "model_request_to_llm_request"
     }
   }
 }
