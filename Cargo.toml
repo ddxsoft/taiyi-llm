@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/taiyi-llm-core",
+    "crates/taiyi-llm-adapters",
+    "crates/taiyi-llm-reliable",
+    "crates/taiyi-llm-config",
+    "crates/taiyi-llm-catalog",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://example.invalid/taiyi-llm"
+
+[workspace.dependencies]
+async-trait = "0.1"
+bytes = "1"
+futures-core = "0.3"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
