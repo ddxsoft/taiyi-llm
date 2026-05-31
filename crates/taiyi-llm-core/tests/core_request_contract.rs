@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use taiyi_llm_core::{
-    LlmContentBlock, LlmImageSource, LlmMessage, LlmRequest, LlmRequestMetadata,
-};
+use taiyi_llm_core::{LlmContentBlock, LlmImageSource, LlmMessage, LlmRequest, LlmRequestMetadata};
 
 #[test]
 fn request_uses_top_level_system_prompt_only() {

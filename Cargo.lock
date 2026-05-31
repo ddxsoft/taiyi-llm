@@ -1038,7 +1038,11 @@ dependencies = [
 name = "taiyi-llm-reliable"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "serde",
  "taiyi-llm-core",
+ "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]

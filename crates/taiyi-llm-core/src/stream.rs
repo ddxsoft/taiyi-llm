@@ -31,9 +31,17 @@ pub enum LlmStreamEvent {
     MessageStart,
     TextDelta(String),
     ThinkingDelta(String),
-    ToolCallStart { id: String, name: String },
-    ToolCallArgumentsDelta { id: String, delta: String },
-    ToolCallEnd { id: String },
+    ToolCallStart {
+        id: String,
+        name: String,
+    },
+    ToolCallArgumentsDelta {
+        id: String,
+        delta: String,
+    },
+    ToolCallEnd {
+        id: String,
+    },
     Usage(LlmUsage),
     MessageEnd {
         finish_reason: Option<LlmFinishReason>,

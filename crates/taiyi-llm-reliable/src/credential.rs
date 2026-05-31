@@ -1,0 +1,142 @@
+use std::{
+    collections::BTreeMap,
+    env, fmt,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use taiyi_llm_core::{LlmError, LlmFailureKind};
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum CredentialRef {
+    Env { name: String },
+    InlineSecret { value: String },
+    None,
+}
+
+impl fmt::Debug for CredentialRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Env { name } => f.debug_struct("Env").field("name", name).finish(),
+            Self::InlineSecret { .. } => f.write_str("InlineSecret([REDACTED])"),
+            Self::None => f.write_str("None"),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum ProviderCredential {
+    BearerToken { token: String },
+    ApiKeyHeader { name: String, value: String },
+    None,
+}
+
+impl fmt::Debug for ProviderCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BearerToken { .. } => f.write_str("BearerToken([REDACTED])"),
+            Self::ApiKeyHeader { name, .. } => f
+                .debug_struct("ApiKeyHeader")
+                .field("name", name)
+                .field("value", &"[REDACTED]")
+                .finish(),
+            Self::None => f.write_str("None"),
+        }
+    }
+}
+
+pub trait CredentialStore: Send + Sync {
+    fn resolve(&self, credential_ref: &CredentialRef) -> Result<ProviderCredential, LlmError>;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EnvCredentialStore {
+    overrides: BTreeMap<String, String>,
+}
+
+impl EnvCredentialStore {
+    pub fn from_map(overrides: BTreeMap<String, String>) -> Self {
+        Self { overrides }
+    }
+
+    pub fn from_process_env() -> Self {
+        Self::default()
+    }
+}
+
+impl CredentialStore for EnvCredentialStore {
+    fn resolve(&self, credential_ref: &CredentialRef) -> Result<ProviderCredential, LlmError> {
+        match credential_ref {
+            CredentialRef::Env { name } => {
+                let value = self
+                    .overrides
+                    .get(name)
+                    .cloned()
+                    .or_else(|| env::var(name).ok())
+                    .ok_or_else(|| {
+                        LlmError::provider(
+                            LlmFailureKind::AuthMissing,
+                            None,
+                            None,
+                            None,
+                            Some(format!("missing credential env ref {name}")),
+                            None,
+                        )
+                    })?;
+                Ok(ProviderCredential::BearerToken { token: value })
+            }
+            CredentialRef::InlineSecret { value } => Ok(ProviderCredential::BearerToken {
+                token: value.clone(),
+            }),
+            CredentialRef::None => Ok(ProviderCredential::None),
+        }
+    }
+}
+
+pub struct CredentialPool {
+    refs: Vec<CredentialRef>,
+    next: AtomicUsize,
+}
+
+impl fmt::Debug for CredentialPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialPool")
+            .field("refs", &self.refs)
+            .field("len", &self.refs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CredentialPool {
+    pub fn new(refs: Vec<CredentialRef>) -> Self {
+        Self {
+            refs,
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.refs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.refs.is_empty()
+    }
+
+    pub fn next_ref(&self) -> Option<CredentialRef> {
+        if self.refs.is_empty() {
+            return None;
+        }
+
+        let index = self.next.fetch_add(1, Ordering::Relaxed) % self.refs.len();
+        self.refs.get(index).cloned()
+    }
+
+    pub fn rotate_after_failure(&self) -> Option<CredentialRef> {
+        if self.refs.is_empty() {
+            return None;
+        }
+
+        let index = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1) % self.refs.len();
+        self.refs.get(index).cloned()
+    }
+}
