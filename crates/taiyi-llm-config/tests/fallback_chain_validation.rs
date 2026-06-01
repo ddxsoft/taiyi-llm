@@ -20,6 +20,7 @@ fn provider(id: &str) -> LlmProviderConfig {
             streaming: false,
             vision: false,
         },
+        defaults: Default::default(),
     }
 }
 
@@ -45,6 +46,42 @@ fn valid_runtime_config_passes() {
     };
 
     validate_runtime_config(&config).unwrap();
+}
+
+#[test]
+fn invalid_provider_request_defaults_fail_validation() {
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![profile("default", "openai-primary")],
+    };
+    config.providers[0].defaults.timeout_ms = Some(0);
+
+    assert_eq!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::InvalidProviderDefault {
+            provider_id: "openai-primary".to_string(),
+            field: "timeout_ms",
+        })
+    );
+}
+
+#[test]
+fn json_object_default_requires_json_capability() {
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![profile("default", "openai-primary")],
+    };
+    config.providers[0].capabilities.json_object = false;
+    config.providers[0].defaults.response_format_json_object = Some(true);
+
+    assert_eq!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::UnsupportedProviderDefault {
+            provider_id: "openai-primary".to_string(),
+            field: "response_format_json_object",
+            capability: "json_object",
+        })
+    );
 }
 
 #[test]

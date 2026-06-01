@@ -90,8 +90,12 @@ fn zen_agent_tool_call_response_fixture_deserializes_to_llm_response() {
 fn provider_error_fixture_deserializes_to_llm_error() {
     let fixture = read_fixture(&["..", "..", "examples", "provider_error_fixture.json"]);
     let error: LlmError = serde_json::from_str(&fixture).unwrap();
+    let serialized = serde_json::to_string(&error).unwrap();
 
     assert!(format!("{error:?}").contains("RateLimited"));
+    assert!(!serialized.contains("sk-"));
+    assert!(!serialized.contains("Bearer "));
+    assert!(!serialized.contains("x-api-key"));
 }
 
 #[test]
@@ -107,11 +111,13 @@ fn host_provider_error_projection_fixture_deserializes_without_secrets() {
     ]);
     let error: LlmError = serde_json::from_str(&fixture).unwrap();
     let debug = format!("{error:?}");
+    let serialized = serde_json::to_string(&error).unwrap();
 
-    assert!(debug.contains("ContextOverflow"));
+    assert!(debug.contains("SchemaMismatch"));
     assert!(debug.contains("openai-primary"));
     assert!(!debug.contains("sk-"));
     assert!(!debug.contains("Bearer "));
+    assert!(!serialized.contains("x-api-key"));
 }
 
 #[test]
@@ -127,11 +133,13 @@ fn zen_agent_provider_error_projection_fixture_deserializes_without_operator_sec
     ]);
     let error: LlmError = serde_json::from_str(&fixture).unwrap();
     let debug = format!("{error:?}");
+    let serialized = serde_json::to_string(&error).unwrap();
 
-    assert!(debug.contains("AuthRejected"));
+    assert!(debug.contains("QuotaExceeded"));
     assert!(debug.contains("anthropic-secondary"));
     assert!(!debug.contains("sk-"));
     assert!(!debug.contains("x-api-key"));
+    assert!(!serialized.contains("Bearer "));
 }
 
 #[test]

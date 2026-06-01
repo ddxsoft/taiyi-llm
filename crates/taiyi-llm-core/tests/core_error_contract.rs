@@ -34,6 +34,24 @@ fn invalid_request_is_not_retryable_by_default() {
 }
 
 #[test]
+fn schema_mismatch_is_non_retryable_and_can_fallback() {
+    let kind = LlmFailureKind::SchemaMismatch;
+
+    assert!(!kind.is_retryable_within_route());
+    assert!(kind.should_skip_to_next_route());
+    assert!(!kind.is_credential_rotatable());
+}
+
+#[test]
+fn quota_exceeded_is_not_credential_rotation() {
+    let kind = LlmFailureKind::QuotaExceeded;
+
+    assert!(!kind.is_retryable_within_route());
+    assert!(kind.should_skip_to_next_route());
+    assert!(!kind.is_credential_rotatable());
+}
+
+#[test]
 fn unsupported_error_has_stable_constructor() {
     let err = LlmError::unsupported("streaming is not supported by this driver");
     assert!(err.to_string().contains("unsupported"));

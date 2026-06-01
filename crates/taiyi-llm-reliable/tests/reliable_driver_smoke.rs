@@ -130,6 +130,22 @@ fn provider_error(kind: LlmFailureKind) -> LlmError {
     )
 }
 
+fn provider_error_with_metadata(
+    kind: LlmFailureKind,
+    status: Option<u16>,
+    body_excerpt: Option<&str>,
+    retry_after_ms: Option<u64>,
+) -> LlmError {
+    LlmError::provider(
+        kind,
+        Some("test-provider".to_string()),
+        None,
+        status,
+        body_excerpt.map(str::to_string),
+        retry_after_ms,
+    )
+}
+
 fn test_policy() -> LlmFallbackPolicy {
     LlmFallbackPolicy {
         base_backoff_ms: 0,
@@ -252,6 +268,31 @@ async fn context_overflow_jumps_to_fallback_route() {
 }
 
 #[tokio::test]
+async fn schema_mismatch_jumps_to_fallback_route() {
+    let driver = ReliableLlmDriverBuilder::new(
+        PlannedFactory::default()
+            .with_route(
+                "primary",
+                vec![Err(provider_error(LlmFailureKind::SchemaMismatch))],
+            )
+            .with_route("fallback", vec![Ok(text_response("fallback-ok"))]),
+    )
+    .routes(vec![
+        LlmRoute::new("primary", "static", "test"),
+        LlmRoute::new("fallback", "static", "test"),
+    ])
+    .policy(test_policy())
+    .build()
+    .unwrap();
+
+    let response = driver.complete(empty_request()).await.unwrap();
+    assert_eq!(
+        response.message.content,
+        vec![LlmContentBlock::Text("fallback-ok".to_string())]
+    );
+}
+
+#[tokio::test]
 async fn invalid_request_does_not_retry_or_fallback_by_default() {
     let driver = ReliableLlmDriverBuilder::new(
         PlannedFactory::default()
@@ -354,6 +395,56 @@ async fn event_sink_records_route_failed_and_fallback_selected() {
     assert_eq!(events[0].kind, LlmFallbackEventKind::RouteFailed);
     assert_eq!(events[1].kind, LlmFallbackEventKind::FallbackSelected);
     assert_eq!(events[0].request_id.as_deref(), Some("req-events"));
+}
+
+#[tokio::test]
+async fn route_failed_event_records_retry_after_and_bounded_diagnostic_code() {
+    let sink = Arc::new(RecordingFallbackEventSink::default());
+    let mut request = empty_request();
+    request.metadata.request_id = Some("req-retry-after".to_string());
+    let driver = ReliableLlmDriverBuilder::new(
+        PlannedFactory::default()
+            .with_route(
+                "primary",
+                vec![Err(provider_error_with_metadata(
+                    LlmFailureKind::RateLimited {
+                        retry_after_ms: Some(2_000),
+                    },
+                    Some(429),
+                    Some("rate_limit_exceeded: sk-live-secret"),
+                    Some(2_000),
+                ))],
+            )
+            .with_route("fallback", vec![Ok(text_response("fallback-ok"))]),
+    )
+    .routes(vec![
+        LlmRoute::new("primary", "openai-primary", "gpt-4o-mini"),
+        LlmRoute::new("fallback", "static", "test"),
+    ])
+    .policy(LlmFallbackPolicy {
+        max_attempts_per_route: 1,
+        ..test_policy()
+    })
+    .event_sink(sink.clone())
+    .build()
+    .unwrap();
+
+    driver.complete(request).await.unwrap();
+
+    let events = sink.events();
+    let route_failed = events
+        .iter()
+        .find(|event| event.kind == LlmFallbackEventKind::RouteFailed)
+        .unwrap();
+    assert_eq!(route_failed.retry_after_ms, Some(2_000));
+    assert_eq!(route_failed.status, Some(429));
+    assert_eq!(
+        route_failed.diagnostic_code.as_deref(),
+        Some("rate_limit_exceeded")
+    );
+    assert!(!serde_json::to_string(route_failed)
+        .unwrap()
+        .contains("sk-live-secret"));
 }
 
 #[tokio::test]

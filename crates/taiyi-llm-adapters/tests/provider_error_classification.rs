@@ -28,20 +28,20 @@ fn maps_auth_rate_limit_context_timeout_overload_and_invalid_request() {
         LlmFailureKind::ProviderOverloaded
     );
     assert_eq!(
-        classify_provider_error(400, None, "invalid schema"),
+        classify_provider_error(400, None, "invalid request body"),
         LlmFailureKind::InvalidRequest
     );
 }
 
 #[test]
-fn maps_anthropic_tool_schema_errors_to_invalid_request() {
+fn maps_schema_and_tool_payload_errors_to_schema_mismatch() {
     assert_eq!(
         classify_provider_error(
             400,
             None,
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"tools.0.input_schema: invalid JSON schema"}}"#,
         ),
-        LlmFailureKind::InvalidRequest
+        LlmFailureKind::SchemaMismatch
     );
     assert_eq!(
         classify_provider_error(
@@ -49,7 +49,23 @@ fn maps_anthropic_tool_schema_errors_to_invalid_request() {
             None,
             r#"{"error":{"message":"tool_use input does not match schema"}}"#,
         ),
-        LlmFailureKind::InvalidRequest
+        LlmFailureKind::SchemaMismatch
+    );
+}
+
+#[test]
+fn maps_quota_exceeded_errors_to_quota_exceeded() {
+    assert_eq!(
+        classify_provider_error(429, None, r#"{"error":{"message":"quota exceeded"}}"#),
+        LlmFailureKind::QuotaExceeded
+    );
+    assert_eq!(
+        classify_provider_error(
+            402,
+            None,
+            r#"{"error":{"message":"insufficient quota"}}"#
+        ),
+        LlmFailureKind::QuotaExceeded
     );
 }
 
@@ -58,6 +74,29 @@ fn retry_after_supports_seconds_and_omits_invalid_values() {
     assert_eq!(parse_retry_after_ms(Some("3")), Some(3_000));
     assert_eq!(parse_retry_after_ms(Some("not-a-number")), None);
     assert_eq!(parse_retry_after_ms(None), None);
+}
+
+#[test]
+fn parses_retry_after_seconds_and_http_date() {
+    assert_eq!(parse_retry_after_ms(Some("2")), Some(2_000));
+    assert!(parse_retry_after_ms(Some("Mon, 21 Oct 2030 07:28:00 GMT")).is_some());
+}
+
+#[test]
+fn ignores_invalid_retry_after_values() {
+    assert_eq!(parse_retry_after_ms(Some("not-a-date")), None);
+    assert_eq!(parse_retry_after_ms(Some("-1")), None);
+    assert_eq!(parse_retry_after_ms(None), None);
+}
+
+#[test]
+fn rate_limit_classification_carries_retry_after_hint() {
+    assert_eq!(
+        classify_provider_error(429, Some("2"), r#"{"error":{"message":"rate limited"}}"#),
+        LlmFailureKind::RateLimited {
+            retry_after_ms: Some(2_000)
+        }
+    );
 }
 
 #[test]

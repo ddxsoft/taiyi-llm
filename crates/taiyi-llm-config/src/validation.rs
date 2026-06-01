@@ -41,6 +41,17 @@ pub enum RuntimeConfigError {
     },
     #[error("provider {provider_id} credential env list is empty")]
     EmptyCredentialRefs { provider_id: String },
+    #[error("provider {provider_id} has invalid default {field}")]
+    InvalidProviderDefault {
+        provider_id: String,
+        field: &'static str,
+    },
+    #[error("provider {provider_id} default {field} requires capability {capability}")]
+    UnsupportedProviderDefault {
+        provider_id: String,
+        field: &'static str,
+        capability: &'static str,
+    },
 }
 
 pub fn validate_runtime_config(config: &LlmRuntimeConfig) -> Result<(), RuntimeConfigError> {
@@ -66,6 +77,30 @@ fn validate_providers(
                     provider_id: provider.id.clone(),
                 });
             }
+        }
+
+        if provider.defaults.timeout_ms == Some(0) {
+            return Err(RuntimeConfigError::InvalidProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "timeout_ms",
+            });
+        }
+
+        if provider.defaults.max_retries == Some(0) {
+            return Err(RuntimeConfigError::InvalidProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "max_retries",
+            });
+        }
+
+        if provider.defaults.response_format_json_object == Some(true)
+            && !provider.capabilities.json_object
+        {
+            return Err(RuntimeConfigError::UnsupportedProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "response_format_json_object",
+                capability: "json_object",
+            });
         }
     }
     Ok(providers)

@@ -8,7 +8,7 @@
     "provider_id": "openai-primary",
     "model": "gpt-4o-mini",
     "status": 429,
-    "body_excerpt": "rate limited by provider",
+    "body_excerpt": "{\"error\":{\"code\":\"rate_limit_exceeded\"}}",
     "retry_after_ms": 2000
   }
 }

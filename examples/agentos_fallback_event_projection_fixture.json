@@ -6,5 +6,8 @@
   "model": "deepseek-ai/DeepSeek-V3",
   "failure_kind": "ContextOverflow",
   "attempt": 1,
-  "credential_rotated": false
+  "credential_rotated": false,
+  "status": 400,
+  "retry_after_ms": null,
+  "diagnostic_code": "context_length_exceeded"
 }

@@ -1,10 +1,10 @@
 {
   "Provider": {
-    "kind": "ContextOverflow",
+    "kind": "SchemaMismatch",
     "provider_id": "openai-primary",
     "model": "deepseek-ai/DeepSeek-V3",
-    "status": 400,
-    "body_excerpt": "context length exceeded while building AgentOS decision request",
+    "status": 422,
+    "body_excerpt": "tool input does not match schema",
     "retry_after_ms": null
   }
 }

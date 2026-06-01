@@ -21,6 +21,16 @@ fn fallback_policy_defaults_match_v0_1_rules() {
     assert!(policy.should_fallback(&LlmFailureKind::ContextOverflow));
 }
 
+#[test]
+fn fallback_policy_handles_schema_mismatch_and_quota_exceeded() {
+    let policy = LlmFallbackPolicy::default();
+
+    assert!(!policy.should_retry_within_route(&LlmFailureKind::SchemaMismatch));
+    assert!(policy.should_fallback(&LlmFailureKind::SchemaMismatch));
+    assert!(!policy.should_retry_within_route(&LlmFailureKind::QuotaExceeded));
+    assert!(policy.should_fallback(&LlmFailureKind::QuotaExceeded));
+}
+
 #[tokio::test]
 async fn recording_event_sink_stores_sanitized_events() {
     let sink = RecordingFallbackEventSink::default();
@@ -37,6 +47,32 @@ async fn recording_event_sink_stores_sanitized_events() {
     assert_eq!(events[0].request_id.as_deref(), Some("req-1"));
     assert!(!format!("{events:?}").contains("sk-"));
     assert!(!format!("{events:?}").contains("Bearer "));
+}
+
+#[tokio::test]
+async fn fallback_events_do_not_serialize_secrets_prompts_or_raw_bodies() {
+    let serialized = serde_json::to_string(&LlmFallbackEvent {
+        kind: taiyi_llm_reliable::LlmFallbackEventKind::RouteFailed,
+        request_id: Some("req-redaction".to_string()),
+        route_id: "primary".to_string(),
+        provider_id: "openai-primary".to_string(),
+        model: "gpt-4o-mini".to_string(),
+        failure_kind: Some(LlmFailureKind::RateLimited {
+            retry_after_ms: Some(2_000),
+        }),
+        attempt: Some(1),
+        credential_rotated: true,
+        status: Some(429),
+        retry_after_ms: Some(2_000),
+        diagnostic_code: Some("rate_limit_exceeded".to_string()),
+    })
+    .unwrap();
+
+    assert!(!serialized.contains("sk-"));
+    assert!(!serialized.contains("Bearer "));
+    assert!(!serialized.contains("x-api-key"));
+    assert!(!serialized.contains("full prompt"));
+    assert!(!serialized.contains("full raw response"));
 }
 
 #[derive(Debug, Default)]

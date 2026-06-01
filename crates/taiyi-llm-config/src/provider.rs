@@ -26,6 +26,15 @@ pub struct LlmProviderConfig {
     pub default_model: Option<String>,
     pub credential: LlmProviderCredentialConfig,
     pub capabilities: LlmCapabilities,
+    #[serde(default)]
+    pub defaults: LlmProviderRequestDefaults,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LlmProviderRequestDefaults {
+    pub timeout_ms: Option<u64>,
+    pub max_retries: Option<usize>,
+    pub response_format_json_object: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

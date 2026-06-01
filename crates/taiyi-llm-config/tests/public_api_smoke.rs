@@ -11,6 +11,7 @@ fn config_public_api_is_importable() {
         default_model: Some("gpt-4o-mini".to_string()),
         credential: Default::default(),
         capabilities: LlmCapabilities::default(),
+        defaults: Default::default(),
     };
 
     let profile = LlmProfileConfig {

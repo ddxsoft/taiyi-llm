@@ -1,10 +1,10 @@
 {
   "Provider": {
-    "kind": "AuthRejected",
+    "kind": "QuotaExceeded",
     "provider_id": "anthropic-secondary",
     "model": "claude-3-5-sonnet-latest",
-    "status": 401,
-    "body_excerpt": "authentication rejected by provider",
+    "status": 429,
+    "body_excerpt": "quota exceeded for provider account",
     "retry_after_ms": null
   }
 }

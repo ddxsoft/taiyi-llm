@@ -17,6 +17,11 @@
         "json_object": true,
         "streaming": false,
         "vision": false
+      },
+      "defaults": {
+        "timeout_ms": 30000,
+        "max_retries": 2,
+        "response_format_json_object": true
       }
     },
     {
@@ -33,6 +38,11 @@
         "json_object": true,
         "streaming": false,
         "vision": false
+      },
+      "defaults": {
+        "timeout_ms": 30000,
+        "max_retries": 1,
+        "response_format_json_object": true
       }
     }
   ],

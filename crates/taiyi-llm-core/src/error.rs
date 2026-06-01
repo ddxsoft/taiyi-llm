@@ -8,6 +8,8 @@ pub enum LlmFailureKind {
     ContextOverflow,
     Transient,
     ProviderOverloaded,
+    QuotaExceeded,
+    SchemaMismatch,
     InvalidRequest,
     UnsupportedFeature,
     NonRetryable,
@@ -32,6 +34,8 @@ impl LlmFailureKind {
                 | Self::AuthRejected
                 | Self::RateLimited { .. }
                 | Self::ContextOverflow
+                | Self::QuotaExceeded
+                | Self::SchemaMismatch
                 | Self::NonRetryable
         )
     }

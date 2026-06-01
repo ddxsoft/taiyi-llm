@@ -1,6 +1,6 @@
 use taiyi_llm_config::{
     LlmCapabilities, LlmFallbackPolicyConfig, LlmProfileRouteConfig,
-    LlmProviderCredentialConfig, LlmProviderKind,
+    LlmProviderConfig, LlmProviderCredentialConfig, LlmProviderKind, LlmProviderRequestDefaults,
 };
 use taiyi_llm_reliable::{CredentialPool, CredentialRef, FallbackRevertPolicy, LlmFallbackPolicy};
 
@@ -65,6 +65,27 @@ fn inline_secret_credential_debug_is_redacted() {
 
     assert!(!debug.contains("sk-config-secret"));
     assert!(debug.contains("[REDACTED]"));
+}
+
+#[test]
+fn provider_config_supports_bounded_request_defaults() {
+    let config = LlmProviderConfig {
+        id: "openai-primary".to_string(),
+        kind: LlmProviderKind::OpenAiCompatible,
+        endpoint: Some("https://api.openai.example/v1".to_string()),
+        default_model: Some("gpt-4o-mini".to_string()),
+        credential: LlmProviderCredentialConfig::Env {
+            names: vec!["OPENAI_API_KEY".to_string()],
+        },
+        capabilities: LlmCapabilities::default(),
+        defaults: LlmProviderRequestDefaults {
+            timeout_ms: Some(30_000),
+            max_retries: Some(2),
+            response_format_json_object: Some(true),
+        },
+    };
+
+    assert_eq!(config.defaults.timeout_ms, Some(30_000));
 }
 
 #[test]

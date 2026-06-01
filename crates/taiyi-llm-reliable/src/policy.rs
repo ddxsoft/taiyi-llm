@@ -49,6 +49,8 @@ impl LlmFallbackPolicy {
             | LlmFailureKind::AuthRejected
             | LlmFailureKind::RateLimited { .. }
             | LlmFailureKind::ContextOverflow
+            | LlmFailureKind::QuotaExceeded
+            | LlmFailureKind::SchemaMismatch
             | LlmFailureKind::NonRetryable => true,
         }
     }

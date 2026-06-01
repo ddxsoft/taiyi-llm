@@ -101,13 +101,16 @@ where
                         } else {
                             false
                         };
-                        self.record_event(LlmFallbackEvent::new(
+                        self.record_event(provider_metadata_event(
+                            &error,
+                            LlmFallbackEvent::new(
                             LlmFallbackEventKind::RouteFailed,
                             request_id.clone(),
                             route,
                             Some(kind.clone()),
                             Some(attempt),
                             credential_rotated,
+                            ),
                         ))
                         .await;
 
@@ -173,6 +176,18 @@ fn failure_kind(error: &LlmError) -> LlmFailureKind {
         LlmError::Provider { kind, .. } => kind.clone(),
         LlmError::Unsupported { .. } => LlmFailureKind::UnsupportedFeature,
         LlmError::Cancelled { .. } => LlmFailureKind::NonRetryable,
+    }
+}
+
+fn provider_metadata_event(error: &LlmError, event: LlmFallbackEvent) -> LlmFallbackEvent {
+    match error {
+        LlmError::Provider {
+            status,
+            body_excerpt,
+            retry_after_ms,
+            ..
+        } => event.with_provider_metadata(*status, *retry_after_ms, body_excerpt.as_deref()),
+        _ => event,
     }
 }
 

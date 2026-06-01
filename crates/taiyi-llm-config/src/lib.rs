@@ -7,7 +7,7 @@ pub mod validation;
 pub use profile::{LlmFallbackPolicyConfig, LlmProfileConfig, LlmProfileRouteConfig};
 pub use provider::{
     LlmCapabilities, LlmProviderConfig, LlmProviderCredentialConfig, LlmProviderKind,
-    LlmRuntimeConfig,
+    LlmProviderRequestDefaults, LlmRuntimeConfig,
 };
 pub use validation::{validate_runtime_config, RuntimeConfigError};
 

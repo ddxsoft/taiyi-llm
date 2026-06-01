@@ -20,6 +20,9 @@ pub struct LlmFallbackEvent {
     pub failure_kind: Option<taiyi_llm_core::LlmFailureKind>,
     pub attempt: Option<usize>,
     pub credential_rotated: bool,
+    pub status: Option<u16>,
+    pub retry_after_ms: Option<u64>,
+    pub diagnostic_code: Option<String>,
 }
 
 impl LlmFallbackEvent {
@@ -40,7 +43,22 @@ impl LlmFallbackEvent {
             failure_kind,
             attempt,
             credential_rotated,
+            status: None,
+            retry_after_ms: None,
+            diagnostic_code: None,
         }
+    }
+
+    pub fn with_provider_metadata(
+        mut self,
+        status: Option<u16>,
+        retry_after_ms: Option<u64>,
+        body_excerpt: Option<&str>,
+    ) -> Self {
+        self.status = status;
+        self.retry_after_ms = retry_after_ms;
+        self.diagnostic_code = diagnostic_code_from_excerpt(body_excerpt);
+        self
     }
 
     pub fn route_failed(
@@ -57,8 +75,19 @@ impl LlmFallbackEvent {
             failure_kind: Some(failure_kind),
             attempt: None,
             credential_rotated: false,
+            status: None,
+            retry_after_ms: None,
+            diagnostic_code: None,
         }
     }
+}
+
+fn diagnostic_code_from_excerpt(excerpt: Option<&str>) -> Option<String> {
+    let excerpt = excerpt?;
+    let candidate = excerpt
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+        .find(|part| !part.is_empty())?;
+    Some(candidate.chars().take(64).collect())
 }
 
 #[async_trait::async_trait]

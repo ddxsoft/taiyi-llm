@@ -1,11 +1,14 @@
 use taiyi_llm_core::LlmFailureKind;
 
 pub fn parse_retry_after_ms(value: Option<&str>) -> Option<u64> {
-    value?
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(|seconds| seconds * 1_000)
+    let value = value?.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds.saturating_mul(1_000));
+    }
+
+    let retry_at = httpdate::parse_http_date(value).ok()?;
+    let duration = retry_at.duration_since(std::time::SystemTime::now()).ok()?;
+    Some(duration.as_millis().try_into().unwrap_or(u64::MAX))
 }
 
 pub fn classify_provider_error(
@@ -27,6 +30,26 @@ pub fn classify_provider_error(
         return LlmFailureKind::ContextOverflow;
     }
 
+    if contains_any(
+        &body,
+        &["quota exceeded", "insufficient quota", "billing hard limit"],
+    ) {
+        return LlmFailureKind::QuotaExceeded;
+    }
+
+    if contains_any(
+        &body,
+        &[
+            "schema",
+            "input_schema",
+            "does not match schema",
+            "invalid tool",
+            "tool_use input",
+        ],
+    ) {
+        return LlmFailureKind::SchemaMismatch;
+    }
+
     match status {
         401 | 403 => LlmFailureKind::AuthRejected,
         429 => LlmFailureKind::RateLimited {
@@ -34,9 +57,6 @@ pub fn classify_provider_error(
         },
         408 | 500 | 502 | 504 => LlmFailureKind::Transient,
         503 => LlmFailureKind::ProviderOverloaded,
-        400 | 422 if contains_any(&body, &["schema", "invalid", "tool"]) => {
-            LlmFailureKind::InvalidRequest
-        }
         400..=499 => LlmFailureKind::InvalidRequest,
         _ => LlmFailureKind::NonRetryable,
     }
