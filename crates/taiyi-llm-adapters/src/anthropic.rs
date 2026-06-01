@@ -324,12 +324,64 @@ struct AnthropicUsage {
 enum AnthropicStreamEvent {
     #[serde(rename = "message_start")]
     MessageStart { message: AnthropicStreamMessage },
+    #[serde(rename = "content_block_start")]
+    ContentBlockStart {
+        index: usize,
+        content_block: AnthropicStreamContentBlock,
+    },
+    #[serde(rename = "content_block_delta")]
+    ContentBlockDelta {
+        index: usize,
+        delta: AnthropicStreamContentDelta,
+    },
+    #[serde(rename = "content_block_stop")]
+    ContentBlockStop { index: usize },
+    #[serde(rename = "message_delta")]
+    MessageDelta {
+        delta: AnthropicStreamMessageDelta,
+        usage: Option<AnthropicStreamUsage>,
+    },
     #[serde(rename = "message_stop")]
     MessageStop,
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct AnthropicStreamMessage {}
+struct AnthropicStreamMessage {
+    usage: Option<AnthropicStreamUsage>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AnthropicStreamMessageDelta {
+    stop_reason: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AnthropicStreamUsage {
+    input_tokens: Option<u32>,
+    output_tokens: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "type")]
+enum AnthropicStreamContentBlock {
+    #[serde(rename = "text")]
+    Text { text: Option<String> },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: String,
+        name: String,
+        input: Option<serde_json::Value>,
+    },
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "type")]
+enum AnthropicStreamContentDelta {
+    #[serde(rename = "text_delta")]
+    TextDelta { text: String },
+    #[serde(rename = "input_json_delta")]
+    InputJsonDelta { partial_json: String },
+}
 
 impl AnthropicMessageResponse {
     fn into_llm_response(
@@ -506,6 +558,7 @@ fn parse_anthropic_stream_events(
     let mut events = Vec::new();
     let mut saw_message_start = false;
     let mut saw_message_stop = false;
+    let mut pending_finish_reason = None;
 
     for data in anthropic_sse_data_records(response_text) {
         let event: AnthropicStreamEvent = match serde_json::from_str(&data) {
@@ -532,12 +585,23 @@ fn parse_anthropic_stream_events(
                 saw_message_start = true;
                 events.push(Ok(LlmStreamEvent::MessageStart));
             }
+            AnthropicStreamEvent::ContentBlockDelta {
+                delta: AnthropicStreamContentDelta::TextDelta { text },
+                ..
+            } if !text.is_empty() => events.push(Ok(LlmStreamEvent::TextDelta(text))),
+            AnthropicStreamEvent::MessageDelta { delta, usage } => {
+                if let Some(usage) = usage {
+                    events.push(Ok(LlmStreamEvent::Usage(anthropic_stream_usage(usage))));
+                }
+                pending_finish_reason = delta.stop_reason.map(anthropic_finish_reason);
+            }
             AnthropicStreamEvent::MessageStop => {
                 saw_message_stop = true;
                 events.push(Ok(LlmStreamEvent::MessageEnd {
-                    finish_reason: None,
+                    finish_reason: pending_finish_reason.take(),
                 }));
             }
+            _ => {}
         }
     }
 
@@ -553,6 +617,18 @@ fn parse_anthropic_stream_events(
     }
 
     events
+}
+
+fn anthropic_stream_usage(usage: AnthropicStreamUsage) -> taiyi_llm_core::LlmUsage {
+    let total_tokens = match (usage.input_tokens, usage.output_tokens) {
+        (Some(input), Some(output)) => Some(input + output),
+        _ => None,
+    };
+    taiyi_llm_core::LlmUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        total_tokens,
+    }
 }
 
 fn anthropic_sse_data_records(response_text: &str) -> Vec<String> {

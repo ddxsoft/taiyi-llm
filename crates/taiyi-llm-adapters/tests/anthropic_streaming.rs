@@ -110,3 +110,47 @@ async fn sends_anthropic_streaming_message_shape() {
         ]
     );
 }
+
+#[tokio::test]
+async fn maps_anthropic_text_deltas_and_stop_reason() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "event: message_start\n\
+             data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"stop_reason\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n\
+             event: content_block_start\n\
+             data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n\
+             event: content_block_delta\n\
+             data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n\
+             event: content_block_delta\n\
+             data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"lo\"}}\n\n\
+             event: message_delta\n\
+             data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n\
+             event: message_stop\n\
+             data: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let events = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::TextDelta("Hel".to_string()),
+            LlmStreamEvent::TextDelta("lo".to_string()),
+            LlmStreamEvent::Usage(LlmUsage {
+                input_tokens: None,
+                output_tokens: Some(2),
+                total_tokens: None,
+            }),
+            LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::Stop),
+            },
+        ]
+    );
+}
