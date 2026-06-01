@@ -44,3 +44,69 @@ async fn collect_stream(
     }
     Ok(events)
 }
+
+#[tokio::test]
+async fn sends_anthropic_streaming_message_shape() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_json(serde_json::json!({
+            "model": "claude-test",
+            "messages": [
+                { "role": "user", "content": [{ "type": "text", "text": "hello" }] }
+            ],
+            "tools": [{
+                "name": "read_file",
+                "description": "Read a file",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }
+            }],
+            "max_tokens": 128,
+            "stream": true
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "event: message_start\n\
+             data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"stop_reason\":null,\"usage\":{\"input_tokens\":4,\"output_tokens\":0}}}\n\n\
+             event: message_stop\n\
+             data: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let req = LlmRequest {
+        system: None,
+        messages: vec![LlmMessage::User {
+            content: vec![LlmContentBlock::Text("hello".to_string())],
+        }],
+        tools: vec![LlmTool {
+            name: "read_file".to_string(),
+            description: Some("Read a file".to_string()),
+            parameters: LlmToolParameterSchema {
+                schema: serde_json::json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }),
+            },
+        }],
+        response_format: None,
+        temperature: None,
+        max_tokens: Some(128),
+        metadata: LlmRequestMetadata::default(),
+    };
+
+    let events = collect_stream(&test_driver(&server, None), req).await.unwrap();
+
+    assert_eq!(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::MessageEnd {
+                finish_reason: None,
+            },
+        ]
+    );
+}
