@@ -128,3 +128,88 @@ async fn collect_stream(
 ) -> Vec<Result<LlmStreamEvent, LlmError>> {
     driver.stream(req).collect::<Vec<_>>().await
 }
+
+fn assert_ok_events(events: Vec<Result<LlmStreamEvent, LlmError>>, expected: Vec<LlmStreamEvent>) {
+    let actual = events
+        .into_iter()
+        .map(Result::unwrap)
+        .collect::<Vec<LlmStreamEvent>>();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
+async fn stream_retries_same_route_before_first_visible_event() {
+    let driver = ReliableLlmDriverBuilder::new(
+        PlannedStreamFactory::default().with_route(
+            "primary",
+            vec![
+                vec![Err(provider_error(LlmFailureKind::Transient))],
+                vec![
+                    Ok(LlmStreamEvent::MessageStart),
+                    Ok(LlmStreamEvent::TextDelta("ok".to_string())),
+                    Ok(LlmStreamEvent::MessageEnd {
+                        finish_reason: None,
+                    }),
+                ],
+            ],
+        ),
+    )
+    .routes(vec![LlmRoute::new("primary", "static", "test")])
+    .policy(test_policy())
+    .build()
+    .unwrap();
+
+    let events = collect_stream(&driver, empty_request()).await;
+
+    assert_ok_events(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::TextDelta("ok".to_string()),
+            LlmStreamEvent::MessageEnd {
+                finish_reason: None,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn stream_falls_back_before_first_visible_event() {
+    let driver = ReliableLlmDriverBuilder::new(
+        PlannedStreamFactory::default()
+            .with_route(
+                "primary",
+                vec![vec![Err(provider_error(LlmFailureKind::ContextOverflow))]],
+            )
+            .with_route(
+                "fallback",
+                vec![vec![
+                    Ok(LlmStreamEvent::MessageStart),
+                    Ok(LlmStreamEvent::TextDelta("fallback".to_string())),
+                    Ok(LlmStreamEvent::MessageEnd {
+                        finish_reason: None,
+                    }),
+                ]],
+            ),
+    )
+    .routes(vec![
+        LlmRoute::new("primary", "static", "test"),
+        LlmRoute::new("fallback", "static", "test"),
+    ])
+    .policy(test_policy())
+    .build()
+    .unwrap();
+
+    let events = collect_stream(&driver, empty_request()).await;
+
+    assert_ok_events(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::TextDelta("fallback".to_string()),
+            LlmStreamEvent::MessageEnd {
+                finish_reason: None,
+            },
+        ]
+    );
+}

@@ -5,6 +5,7 @@ use taiyi_llm_core::{LlmDriver, LlmError};
 
 use crate::CredentialPool;
 
+#[derive(Clone)]
 pub struct LlmRoute {
     pub route_id: String,
     pub provider_id: String,

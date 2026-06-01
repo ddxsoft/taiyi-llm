@@ -1,6 +1,9 @@
-use std::{sync::Arc, time::Duration};
+use std::{pin::Pin, sync::Arc, time::Duration};
 
-use taiyi_llm_core::{LlmDriver, LlmError, LlmFailureKind, LlmRequest, LlmResponse};
+use futures_util::{stream, Stream, StreamExt};
+use taiyi_llm_core::{
+    LlmDriver, LlmError, LlmFailureKind, LlmRequest, LlmResponse, LlmStreamEvent,
+};
 
 use crate::{
     LlmDriverFactory, LlmFallbackEvent, LlmFallbackEventKind, LlmFallbackEventSink,
@@ -74,7 +77,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
 #[async_trait::async_trait]
 impl<F> LlmDriver for ReliableLlmDriver<F>
 where
-    F: LlmDriverFactory,
+    F: LlmDriverFactory + Clone + Send + Sync + 'static,
 {
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
         let request_id = req.metadata.request_id.clone();
@@ -163,6 +166,24 @@ where
             LlmError::unsupported("all reliable llm routes are suppressed or unavailable")
         }))
     }
+
+    fn stream(
+        &self,
+        req: LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let factory = self.factory.clone();
+        let routes = self.routes.clone();
+        let policy = self.policy.clone();
+        let event_sink = self.event_sink.clone();
+        let suppress = self.suppress.clone();
+
+        Box::pin(
+            stream::once(async move {
+                collect_reliable_stream(factory, routes, policy, event_sink, suppress, req).await
+            })
+            .flat_map(stream::iter),
+        )
+    }
 }
 
 impl<F> ReliableLlmDriver<F> {
@@ -199,4 +220,129 @@ async fn sleep_backoff(policy: &LlmFallbackPolicy, attempt: usize) {
     if delay > 0 {
         tokio::time::sleep(Duration::from_millis(delay)).await;
     }
+}
+
+async fn collect_reliable_stream<F>(
+    factory: F,
+    routes: Vec<LlmRoute>,
+    policy: LlmFallbackPolicy,
+    event_sink: Arc<dyn LlmFallbackEventSink>,
+    suppress: Arc<ProfileSuppressRegistry>,
+    req: LlmRequest,
+) -> Vec<Result<LlmStreamEvent, LlmError>>
+where
+    F: LlmDriverFactory + Clone + Send + Sync + 'static,
+{
+    let request_id = req.metadata.request_id.clone();
+    let mut last_error = None;
+
+    'routes: for route_index in 0..routes.len() {
+        let route = &routes[route_index];
+        if suppress.is_suppressed(&route.route_id).await {
+            continue;
+        }
+
+        let driver = match factory.build_driver(route).await {
+            Ok(driver) => driver,
+            Err(error) => return vec![Err(error)],
+        };
+
+        'attempts: for attempt in 1..=policy.max_attempts_per_route {
+            let mut events = Vec::new();
+            let mut emitted_visible_event = false;
+            let mut provider_stream = driver.stream(req.clone());
+
+            while let Some(item) = provider_stream.next().await {
+                match item {
+                    Ok(event) => {
+                        emitted_visible_event = true;
+                        events.push(Ok(event));
+                    }
+                    Err(error) => {
+                        if emitted_visible_event {
+                            events.push(Err(error));
+                            return events;
+                        }
+
+                        let kind = failure_kind(&error);
+                        let credential_rotated = if kind.is_credential_rotatable() {
+                            route
+                                .credential_pool
+                                .as_ref()
+                                .and_then(|pool| pool.rotate_after_failure())
+                                .is_some()
+                        } else {
+                            false
+                        };
+                        record_stream_event(
+                            &event_sink,
+                            provider_metadata_event(
+                                &error,
+                                LlmFallbackEvent::new(
+                                    LlmFallbackEventKind::RouteFailed,
+                                    request_id.clone(),
+                                    route,
+                                    Some(kind.clone()),
+                                    Some(attempt),
+                                    credential_rotated,
+                                ),
+                            ),
+                        )
+                        .await;
+
+                        let can_retry = attempt < policy.max_attempts_per_route
+                            && policy.should_retry_within_route(&kind);
+                        if can_retry {
+                            sleep_backoff(&policy, attempt).await;
+                            last_error = Some(error);
+                            continue 'attempts;
+                        }
+
+                        let should_fallback = policy.should_fallback(&kind);
+                        last_error = Some(error);
+
+                        if should_fallback {
+                            suppress
+                                .suppress(
+                                    &route.route_id,
+                                    Duration::from_millis(policy.suppress_ttl_ms),
+                                )
+                                .await;
+
+                            if let Some(next_route) = routes.get(route_index + 1) {
+                                record_stream_event(
+                                    &event_sink,
+                                    LlmFallbackEvent::new(
+                                        LlmFallbackEventKind::FallbackSelected,
+                                        request_id.clone(),
+                                        next_route,
+                                        None,
+                                        None,
+                                        false,
+                                    ),
+                                )
+                                .await;
+                            }
+                            continue 'routes;
+                        }
+
+                        return vec![Err(last_error.expect("error just assigned"))];
+                    }
+                }
+            }
+
+            return events;
+        }
+    }
+
+    vec![Err(last_error.unwrap_or_else(|| {
+        LlmError::unsupported("all reliable llm routes are suppressed or unavailable")
+    }))]
+}
+
+async fn record_stream_event(
+    event_sink: &Arc<dyn LlmFallbackEventSink>,
+    event: LlmFallbackEvent,
+) {
+    let _ = event_sink.record(event).await;
 }

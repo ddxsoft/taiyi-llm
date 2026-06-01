@@ -97,6 +97,15 @@ pub struct CredentialPool {
     next: AtomicUsize,
 }
 
+impl Clone for CredentialPool {
+    fn clone(&self) -> Self {
+        Self {
+            refs: self.refs.clone(),
+            next: AtomicUsize::new(self.next.load(Ordering::Relaxed)),
+        }
+    }
+}
+
 impl fmt::Debug for CredentialPool {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialPool")
