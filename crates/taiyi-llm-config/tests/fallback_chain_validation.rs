@@ -66,6 +66,82 @@ fn invalid_provider_request_defaults_fail_validation() {
 }
 
 #[test]
+fn stream_timeout_default_must_be_positive() {
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![profile("default", "openai-primary")],
+    };
+    config.providers[0].defaults.stream_timeout_ms = Some(0);
+
+    assert_eq!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::InvalidProviderDefault {
+            provider_id: "openai-primary".to_string(),
+            field: "stream_timeout_ms",
+        })
+    );
+}
+
+#[test]
+fn stream_timeout_requires_streaming_capability() {
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![profile("default", "openai-primary")],
+    };
+    config.providers[0].capabilities.streaming = false;
+    config.providers[0].defaults.stream_timeout_ms = Some(30_000);
+
+    assert_eq!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::UnsupportedProviderDefault {
+            provider_id: "openai-primary".to_string(),
+            field: "stream_timeout_ms",
+            capability: "streaming",
+        })
+    );
+}
+
+#[test]
+fn provider_request_option_allowlist_rejects_empty_key() {
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![profile("default", "openai-primary")],
+    };
+    config.providers[0]
+        .defaults
+        .provider_option_allowlist
+        .push("".to_string());
+
+    assert_eq!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::InvalidProviderDefault {
+            provider_id: "openai-primary".to_string(),
+            field: "provider_option_allowlist",
+        })
+    );
+}
+
+#[test]
+fn provider_request_option_allowlist_rejects_reserved_scope_creep_keys() {
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider("openai-primary")],
+        profiles: vec![profile("default", "openai-primary")],
+    };
+    config.providers[0]
+        .defaults
+        .provider_option_allowlist
+        .push("cost_metadata".to_string());
+
+    assert_eq!(
+        validate_runtime_config(&config),
+        Err(RuntimeConfigError::InvalidProviderDefault {
+            provider_id: "openai-primary".to_string(),
+            field: "provider_option_allowlist",
+        })
+    );
+}
+
+#[test]
 fn json_object_default_requires_json_capability() {
     let mut config = LlmRuntimeConfig {
         providers: vec![provider("openai-primary")],

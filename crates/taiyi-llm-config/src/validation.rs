@@ -86,6 +86,13 @@ fn validate_providers(
             });
         }
 
+        if provider.defaults.stream_timeout_ms == Some(0) {
+            return Err(RuntimeConfigError::InvalidProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "stream_timeout_ms",
+            });
+        }
+
         if provider.defaults.max_retries == Some(0) {
             return Err(RuntimeConfigError::InvalidProviderDefault {
                 provider_id: provider.id.clone(),
@@ -102,8 +109,47 @@ fn validate_providers(
                 capability: "json_object",
             });
         }
+
+        if provider.defaults.stream_timeout_ms.is_some() && !provider.capabilities.streaming {
+            return Err(RuntimeConfigError::UnsupportedProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "stream_timeout_ms",
+                capability: "streaming",
+            });
+        }
+
+        if !valid_provider_option_allowlist(&provider.defaults.provider_option_allowlist) {
+            return Err(RuntimeConfigError::InvalidProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "provider_option_allowlist",
+            });
+        }
     }
     Ok(providers)
+}
+
+fn valid_provider_option_allowlist(keys: &[String]) -> bool {
+    keys.iter().all(|key| {
+        let trimmed = key.trim();
+        !trimmed.is_empty()
+            && trimmed == key
+            && trimmed
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+            && !matches!(
+                trimmed,
+                "catalog"
+                    | "model_catalog"
+                    | "cost"
+                    | "cost_metadata"
+                    | "marketplace"
+                    | "ranking"
+                    | "provider_rank"
+                    | "tui"
+                    | "trust"
+                    | "readiness"
+            )
+    })
 }
 
 fn validate_profiles(

@@ -15,13 +15,17 @@
         "text": true,
         "tool_calling": true,
         "json_object": false,
-        "streaming": false,
+        "streaming": true,
         "vision": false
       },
       "defaults": {
         "timeout_ms": 30000,
+        "stream_timeout_ms": 60000,
         "max_retries": 2,
-        "response_format_json_object": false
+        "response_format_json_object": false,
+        "provider_option_allowlist": [
+          "reasoning_effort"
+        ]
       }
     },
     {
@@ -39,13 +43,17 @@
         "text": true,
         "tool_calling": true,
         "json_object": false,
-        "streaming": false,
+        "streaming": true,
         "vision": false
       },
       "defaults": {
         "timeout_ms": 30000,
+        "stream_timeout_ms": 60000,
         "max_retries": 2,
-        "response_format_json_object": false
+        "response_format_json_object": false,
+        "provider_option_allowlist": [
+          "anthropic_beta"
+        ]
       }
     }
   ],

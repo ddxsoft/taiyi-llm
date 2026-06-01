@@ -33,8 +33,11 @@ pub struct LlmProviderConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LlmProviderRequestDefaults {
     pub timeout_ms: Option<u64>,
+    pub stream_timeout_ms: Option<u64>,
     pub max_retries: Option<usize>,
     pub response_format_json_object: Option<bool>,
+    #[serde(default)]
+    pub provider_option_allowlist: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -80,12 +80,19 @@ fn provider_config_supports_bounded_request_defaults() {
         capabilities: LlmCapabilities::default(),
         defaults: LlmProviderRequestDefaults {
             timeout_ms: Some(30_000),
+            stream_timeout_ms: Some(60_000),
             max_retries: Some(2),
             response_format_json_object: Some(true),
+            provider_option_allowlist: vec!["reasoning_effort".to_string()],
         },
     };
 
     assert_eq!(config.defaults.timeout_ms, Some(30_000));
+    assert_eq!(config.defaults.stream_timeout_ms, Some(60_000));
+    assert_eq!(
+        config.defaults.provider_option_allowlist,
+        vec!["reasoning_effort".to_string()]
+    );
 }
 
 #[test]
