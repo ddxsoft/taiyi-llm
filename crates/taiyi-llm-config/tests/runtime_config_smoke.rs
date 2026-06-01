@@ -1,8 +1,43 @@
 use taiyi_llm_config::{
-    LlmCapabilities, LlmFallbackPolicyConfig, LlmProfileRouteConfig,
-    LlmProviderConfig, LlmProviderCredentialConfig, LlmProviderKind, LlmProviderRequestDefaults,
+    validate_runtime_config, LlmCapabilities, LlmFallbackPolicyConfig, LlmProfileConfig,
+    LlmProfileRouteConfig, LlmProviderConfig, LlmProviderCredentialConfig, LlmProviderKind,
+    LlmProviderRequestDefaults, LlmRuntimeConfig, RuntimeConfigError,
 };
 use taiyi_llm_reliable::{CredentialPool, CredentialRef, FallbackRevertPolicy, LlmFallbackPolicy};
+
+fn provider_config(id: &str) -> LlmProviderConfig {
+    LlmProviderConfig {
+        id: id.to_string(),
+        kind: LlmProviderKind::OpenAiCompatible,
+        endpoint: Some("https://api.openai.example/v1".to_string()),
+        default_model: Some("gpt-4o-mini".to_string()),
+        credential: LlmProviderCredentialConfig::Env {
+            names: vec!["OPENAI_API_KEY".to_string()],
+        },
+        capabilities: LlmCapabilities {
+            text: true,
+            tool_calling: true,
+            json_object: true,
+            streaming: true,
+            vision: false,
+        },
+        defaults: LlmProviderRequestDefaults::default(),
+    }
+}
+
+fn profile_config(id: &str, provider_id: &str) -> LlmProfileConfig {
+    LlmProfileConfig {
+        id: id.to_string(),
+        routes: vec![LlmProfileRouteConfig {
+            route_id: "primary".to_string(),
+            provider_id: provider_id.to_string(),
+            model: None,
+        }],
+        fallback_profile_ids: Vec::new(),
+        fallback_policy: LlmFallbackPolicyConfig::default(),
+        required_capabilities: LlmCapabilities::default(),
+    }
+}
 
 #[test]
 fn provider_config_expresses_v0_1_provider_kinds() {
@@ -93,6 +128,57 @@ fn provider_config_supports_bounded_request_defaults() {
         config.defaults.provider_option_allowlist,
         vec!["reasoning_effort".to_string()]
     );
+}
+
+#[test]
+fn provider_option_allowlist_accepts_provider_wire_keys() {
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider_config("openai-primary")],
+        profiles: vec![profile_config("default", "openai-primary")],
+    };
+    config.providers[0].defaults.provider_option_allowlist = vec![
+        "reasoning_effort".to_string(),
+        "top_k".to_string(),
+        "anthropic-beta".to_string(),
+    ];
+
+    validate_runtime_config(&config).unwrap();
+}
+
+#[test]
+fn provider_option_allowlist_rejects_scope_creep_and_invalid_keys() {
+    let invalid_keys = [
+        "",
+        " reasoning_effort",
+        "reasoning_effort ",
+        "Reasoning_effort",
+        "catalog",
+        "cost",
+        "marketplace",
+        "ranking",
+        "tui",
+        "trust",
+        "readiness",
+    ];
+
+    for invalid_key in invalid_keys {
+        let mut config = LlmRuntimeConfig {
+            providers: vec![provider_config("openai-primary")],
+            profiles: vec![profile_config("default", "openai-primary")],
+        };
+        config.providers[0]
+            .defaults
+            .provider_option_allowlist = vec![invalid_key.to_string()];
+
+        assert_eq!(
+            validate_runtime_config(&config),
+            Err(RuntimeConfigError::InvalidProviderDefault {
+                provider_id: "openai-primary".to_string(),
+                field: "provider_option_allowlist",
+            }),
+            "invalid key should be rejected: {invalid_key}"
+        );
+    }
 }
 
 #[test]
