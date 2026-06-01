@@ -588,9 +588,12 @@ fn parse_anthropic_stream_events(
         };
 
         match event {
-            AnthropicStreamEvent::MessageStart { .. } => {
+            AnthropicStreamEvent::MessageStart { message } => {
                 saw_message_start = true;
                 events.push(Ok(LlmStreamEvent::MessageStart));
+                if let Some(usage) = message.usage {
+                    events.push(Ok(LlmStreamEvent::Usage(anthropic_stream_usage(usage))));
+                }
             }
             AnthropicStreamEvent::ContentBlockStart {
                 index,

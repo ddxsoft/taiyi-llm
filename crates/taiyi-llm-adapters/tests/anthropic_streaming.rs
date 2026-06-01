@@ -104,6 +104,11 @@ async fn sends_anthropic_streaming_message_shape() {
         events,
         vec![
             LlmStreamEvent::MessageStart,
+            LlmStreamEvent::Usage(LlmUsage {
+                input_tokens: Some(4),
+                output_tokens: Some(0),
+                total_tokens: Some(4),
+            }),
             LlmStreamEvent::MessageEnd {
                 finish_reason: None,
             },
@@ -141,6 +146,11 @@ async fn maps_anthropic_text_deltas_and_stop_reason() {
         events,
         vec![
             LlmStreamEvent::MessageStart,
+            LlmStreamEvent::Usage(LlmUsage {
+                input_tokens: Some(3),
+                output_tokens: Some(0),
+                total_tokens: Some(3),
+            }),
             LlmStreamEvent::TextDelta("Hel".to_string()),
             LlmStreamEvent::TextDelta("lo".to_string()),
             LlmStreamEvent::Usage(LlmUsage {
@@ -187,6 +197,11 @@ async fn maps_anthropic_tool_use_input_delta_and_end() {
         events,
         vec![
             LlmStreamEvent::MessageStart,
+            LlmStreamEvent::Usage(LlmUsage {
+                input_tokens: Some(9),
+                output_tokens: Some(0),
+                total_tokens: Some(9),
+            }),
             LlmStreamEvent::ToolCallStart {
                 id: "toolu_1".to_string(),
                 name: "read_file".to_string(),
@@ -212,4 +227,39 @@ async fn maps_anthropic_tool_use_input_delta_and_end() {
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn maps_anthropic_streaming_usage_updates() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "event: message_start\n\
+             data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":0}}}\n\n\
+             event: message_delta\n\
+             data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":7}}\n\n\
+             event: message_stop\n\
+             data: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let events = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap();
+
+    assert!(events.contains(&LlmStreamEvent::Usage(LlmUsage {
+        input_tokens: Some(11),
+        output_tokens: Some(0),
+        total_tokens: Some(11),
+    })));
+    assert!(events.contains(&LlmStreamEvent::Usage(LlmUsage {
+        input_tokens: None,
+        output_tokens: Some(7),
+        total_tokens: None,
+    })));
+    assert!(events.contains(&LlmStreamEvent::MessageEnd {
+        finish_reason: Some(LlmFinishReason::Length),
+    }));
 }
