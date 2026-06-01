@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
 use taiyi_llm_adapters::{OpenAiCompatibleDriver, OpenAiCompatibleDriverConfig};
 use taiyi_llm_core::{
-    LlmContentBlock, LlmDriver, LlmError, LlmFinishReason, LlmMessage, LlmRequest,
+    LlmContentBlock, LlmDriver, LlmError, LlmFailureKind, LlmFinishReason, LlmMessage, LlmRequest,
     LlmRequestMetadata, LlmStreamEvent, LlmTool, LlmToolParameterSchema, LlmUsage,
 };
 use wiremock::{
@@ -214,4 +214,94 @@ async fn maps_streaming_usage_from_final_chunk() {
         output_tokens: Some(7),
         total_tokens: Some(18),
     })));
+}
+
+#[tokio::test]
+async fn maps_streaming_http_error_without_leaking_secret() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "2")
+                .set_body_string(r#"{"error":"rate limited sk-test-secret"}"#),
+        )
+        .mount(&server)
+        .await;
+
+    let err = collect_stream(&test_driver(&server, Some("sk-test-secret")), empty_request())
+        .await
+        .unwrap_err();
+
+    let LlmError::Provider {
+        kind,
+        status,
+        body_excerpt,
+        ..
+    } = &err
+    else {
+        panic!("expected provider error");
+    };
+
+    assert_eq!(
+        *kind,
+        LlmFailureKind::RateLimited {
+            retry_after_ms: Some(2_000),
+        }
+    );
+    assert_eq!(*status, Some(429));
+    assert!(!body_excerpt.as_ref().unwrap().contains("sk-test-secret"));
+    assert!(!format!("{err:?}").contains("sk-test-secret"));
+    assert!(!format!("{err}").contains("sk-test-secret"));
+}
+
+#[tokio::test]
+async fn maps_malformed_streaming_chunk_to_schema_mismatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n\
+             data: {not-json sk-test-secret}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let err = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap_err();
+
+    let LlmError::Provider {
+        kind,
+        body_excerpt,
+        ..
+    } = &err
+    else {
+        panic!("expected provider error");
+    };
+
+    assert_eq!(*kind, LlmFailureKind::SchemaMismatch);
+    assert!(!body_excerpt.as_ref().unwrap().contains("sk-test-secret"));
+}
+
+#[tokio::test]
+async fn maps_stream_without_done_or_message_end_to_transient_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let err = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap_err();
+
+    let LlmError::Provider { kind, .. } = &err else {
+        panic!("expected provider error");
+    };
+
+    assert_eq!(*kind, LlmFailureKind::Transient);
 }

@@ -524,6 +524,8 @@ fn parse_openai_stream_events(
 ) -> Vec<Result<LlmStreamEvent, LlmError>> {
     let mut events = vec![Ok(LlmStreamEvent::MessageStart)];
     let mut tool_state = OpenAiStreamToolState::default();
+    let mut saw_done = false;
+    let mut saw_message_end = false;
     for line in response_text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with(':') {
@@ -534,6 +536,7 @@ fn parse_openai_stream_events(
         };
         let data = data.trim();
         if data == "[DONE]" {
+            saw_done = true;
             continue;
         }
         let chunk: OpenAiStreamChunk = match serde_json::from_str(data) {
@@ -600,11 +603,22 @@ fn parse_openai_stream_events(
                 }
             }
             if let Some(reason) = choice.finish_reason {
+                saw_message_end = true;
                 events.push(Ok(LlmStreamEvent::MessageEnd {
                     finish_reason: Some(openai_finish_reason(reason)),
                 }));
             }
         }
+    }
+    if !saw_done || !saw_message_end {
+        events.push(Err(taiyi_llm_core::LlmError::provider(
+            taiyi_llm_core::LlmFailureKind::Transient,
+            Some(provider_id.to_string()),
+            Some(model.to_string()),
+            None,
+            Some("openai-compatible stream ended before completion marker".to_string()),
+            None,
+        )));
     }
     events
 }
