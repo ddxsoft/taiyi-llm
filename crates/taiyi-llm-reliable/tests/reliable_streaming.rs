@@ -303,3 +303,67 @@ async fn stream_does_not_fallback_during_tool_arguments_delta() {
         })
     ));
 }
+
+#[tokio::test]
+async fn stream_route_failed_event_records_phase_before_first_visible_event() {
+    let sink = Arc::new(RecordingFallbackEventSink::default());
+    let mut request = empty_request();
+    request.metadata.request_id = Some("req-stream-phase".to_string());
+
+    let driver = ReliableLlmDriverBuilder::new(
+        PlannedStreamFactory::default()
+            .with_route(
+                "primary",
+                vec![vec![Err(provider_error_with_metadata(
+                    LlmFailureKind::RateLimited {
+                        retry_after_ms: Some(2_000),
+                    },
+                    Some(429),
+                    Some("rate_limit_exceeded: sk-live-secret"),
+                    Some(2_000),
+                ))]],
+            )
+            .with_route(
+                "fallback",
+                vec![vec![
+                    Ok(LlmStreamEvent::MessageStart),
+                    Ok(LlmStreamEvent::TextDelta("fallback".to_string())),
+                    Ok(LlmStreamEvent::MessageEnd {
+                        finish_reason: None,
+                    }),
+                ]],
+            ),
+    )
+    .routes(vec![
+        LlmRoute::new("primary", "openai-primary", "gpt-4o-mini"),
+        LlmRoute::new("fallback", "static", "test"),
+    ])
+    .policy(LlmFallbackPolicy {
+        max_attempts_per_route: 1,
+        ..test_policy()
+    })
+    .event_sink(sink.clone())
+    .build()
+    .unwrap();
+
+    let _ = collect_stream(&driver, request).await;
+    let events = sink.events();
+    let route_failed = events
+        .iter()
+        .find(|event| event.kind == taiyi_llm_reliable::LlmFallbackEventKind::RouteFailed)
+        .unwrap();
+
+    assert_eq!(
+        route_failed.stream_phase.as_deref(),
+        Some("before_first_visible_event")
+    );
+    assert_eq!(route_failed.status, Some(429));
+    assert_eq!(route_failed.retry_after_ms, Some(2_000));
+    assert_eq!(
+        route_failed.diagnostic_code.as_deref(),
+        Some("rate_limit_exceeded")
+    );
+    assert!(!serde_json::to_string(route_failed)
+        .unwrap()
+        .contains("sk-live-secret"));
+}

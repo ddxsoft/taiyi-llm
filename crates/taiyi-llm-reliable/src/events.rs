@@ -23,6 +23,7 @@ pub struct LlmFallbackEvent {
     pub status: Option<u16>,
     pub retry_after_ms: Option<u64>,
     pub diagnostic_code: Option<String>,
+    pub stream_phase: Option<String>,
 }
 
 impl LlmFallbackEvent {
@@ -46,6 +47,7 @@ impl LlmFallbackEvent {
             status: None,
             retry_after_ms: None,
             diagnostic_code: None,
+            stream_phase: None,
         }
     }
 
@@ -58,6 +60,11 @@ impl LlmFallbackEvent {
         self.status = status;
         self.retry_after_ms = retry_after_ms;
         self.diagnostic_code = diagnostic_code_from_excerpt(body_excerpt);
+        self
+    }
+
+    pub fn with_stream_phase(mut self, phase: impl Into<String>) -> Self {
+        self.stream_phase = Some(phase.into());
         self
     }
 
@@ -78,6 +85,7 @@ impl LlmFallbackEvent {
             status: None,
             retry_after_ms: None,
             diagnostic_code: None,
+            stream_phase: None,
         }
     }
 }

@@ -13,5 +13,6 @@
   "credential_rotated": true,
   "status": 429,
   "retry_after_ms": 2000,
-  "diagnostic_code": "rate_limit_exceeded"
+  "diagnostic_code": "rate_limit_exceeded",
+  "stream_phase": "before_first_visible_event"
 }

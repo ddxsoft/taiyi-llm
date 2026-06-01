@@ -233,6 +233,15 @@ fn next_stream_phase(_current: LlmStreamPhase, event: &LlmStreamEvent) -> LlmStr
     }
 }
 
+fn stream_phase_label(phase: LlmStreamPhase) -> &'static str {
+    match phase {
+        LlmStreamPhase::BeforeFirstVisibleEvent => "before_first_visible_event",
+        LlmStreamPhase::AfterVisibleEvent => "after_visible_event",
+        LlmStreamPhase::DuringToolArgumentsDelta => "during_tool_arguments_delta",
+        LlmStreamPhase::MessageEndEmitted => "message_end_emitted",
+    }
+}
+
 async fn sleep_backoff(policy: &LlmFallbackPolicy, attempt: usize) {
     let delay = policy
         .base_backoff_ms
@@ -306,7 +315,8 @@ where
                                     Some(kind.clone()),
                                     Some(attempt),
                                     credential_rotated,
-                                ),
+                                )
+                                .with_stream_phase(stream_phase_label(phase)),
                             ),
                         )
                         .await;
@@ -340,7 +350,8 @@ where
                                         None,
                                         None,
                                         false,
-                                    ),
+                                    )
+                                    .with_stream_phase(stream_phase_label(phase)),
                                 )
                                 .await;
                             }

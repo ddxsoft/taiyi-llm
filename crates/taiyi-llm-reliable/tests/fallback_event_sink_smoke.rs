@@ -65,14 +65,18 @@ async fn fallback_events_do_not_serialize_secrets_prompts_or_raw_bodies() {
         status: Some(429),
         retry_after_ms: Some(2_000),
         diagnostic_code: Some("rate_limit_exceeded".to_string()),
+        stream_phase: Some("before_first_visible_event".to_string()),
     })
     .unwrap();
 
+    assert!(serialized.contains("stream_phase"));
     assert!(!serialized.contains("sk-"));
     assert!(!serialized.contains("Bearer "));
     assert!(!serialized.contains("x-api-key"));
     assert!(!serialized.contains("full prompt"));
     assert!(!serialized.contains("full raw response"));
+    assert!(!serialized.contains("prompt"));
+    assert!(!serialized.contains("raw"));
 }
 
 #[derive(Debug, Default)]
