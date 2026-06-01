@@ -213,3 +213,93 @@ async fn stream_falls_back_before_first_visible_event() {
         ]
     );
 }
+
+#[tokio::test]
+async fn stream_does_not_fallback_after_text_delta() {
+    let driver = ReliableLlmDriverBuilder::new(
+        PlannedStreamFactory::default()
+            .with_route(
+                "primary",
+                vec![vec![
+                    Ok(LlmStreamEvent::MessageStart),
+                    Ok(LlmStreamEvent::TextDelta("partial".to_string())),
+                    Err(provider_error(LlmFailureKind::Transient)),
+                ]],
+            )
+            .with_route(
+                "fallback",
+                vec![vec![Ok(LlmStreamEvent::TextDelta(
+                    "must-not-emit".to_string(),
+                ))]],
+            ),
+    )
+    .routes(vec![
+        LlmRoute::new("primary", "static", "test"),
+        LlmRoute::new("fallback", "static", "test"),
+    ])
+    .policy(test_policy())
+    .build()
+    .unwrap();
+
+    let events = collect_stream(&driver, empty_request()).await;
+
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].as_ref().unwrap(), &LlmStreamEvent::MessageStart);
+    assert_eq!(
+        events[1].as_ref().unwrap(),
+        &LlmStreamEvent::TextDelta("partial".to_string())
+    );
+    assert!(matches!(
+        &events[2],
+        Err(LlmError::Provider {
+            kind: LlmFailureKind::Transient,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn stream_does_not_fallback_during_tool_arguments_delta() {
+    let driver = ReliableLlmDriverBuilder::new(
+        PlannedStreamFactory::default()
+            .with_route(
+                "primary",
+                vec![vec![
+                    Ok(LlmStreamEvent::MessageStart),
+                    Ok(LlmStreamEvent::ToolCallStart {
+                        id: "tool-1".to_string(),
+                        name: "search".to_string(),
+                    }),
+                    Ok(LlmStreamEvent::ToolCallArgumentsDelta {
+                        id: "tool-1".to_string(),
+                        delta: "{\"q\"".to_string(),
+                    }),
+                    Err(provider_error(LlmFailureKind::SchemaMismatch)),
+                ]],
+            )
+            .with_route(
+                "fallback",
+                vec![vec![Ok(LlmStreamEvent::TextDelta(
+                    "must-not-emit".to_string(),
+                ))]],
+            ),
+    )
+    .routes(vec![
+        LlmRoute::new("primary", "static", "test"),
+        LlmRoute::new("fallback", "static", "test"),
+    ])
+    .policy(test_policy())
+    .build()
+    .unwrap();
+
+    let events = collect_stream(&driver, empty_request()).await;
+
+    assert_eq!(events.len(), 4);
+    assert!(matches!(
+        &events[3],
+        Err(LlmError::Provider {
+            kind: LlmFailureKind::SchemaMismatch,
+            ..
+        })
+    ));
+}

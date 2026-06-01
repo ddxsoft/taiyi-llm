@@ -212,6 +212,27 @@ fn provider_metadata_event(error: &LlmError, event: LlmFallbackEvent) -> LlmFall
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LlmStreamPhase {
+    BeforeFirstVisibleEvent,
+    AfterVisibleEvent,
+    DuringToolArgumentsDelta,
+    MessageEndEmitted,
+}
+
+fn next_stream_phase(_current: LlmStreamPhase, event: &LlmStreamEvent) -> LlmStreamPhase {
+    match event {
+        LlmStreamEvent::ToolCallArgumentsDelta { .. } => LlmStreamPhase::DuringToolArgumentsDelta,
+        LlmStreamEvent::MessageEnd { .. } => LlmStreamPhase::MessageEndEmitted,
+        LlmStreamEvent::MessageStart
+        | LlmStreamEvent::TextDelta(_)
+        | LlmStreamEvent::ThinkingDelta(_)
+        | LlmStreamEvent::ToolCallStart { .. }
+        | LlmStreamEvent::ToolCallEnd { .. }
+        | LlmStreamEvent::Usage(_) => LlmStreamPhase::AfterVisibleEvent,
+    }
+}
+
 async fn sleep_backoff(policy: &LlmFallbackPolicy, attempt: usize) {
     let delay = policy
         .base_backoff_ms
@@ -249,17 +270,17 @@ where
 
         'attempts: for attempt in 1..=policy.max_attempts_per_route {
             let mut events = Vec::new();
-            let mut emitted_visible_event = false;
+            let mut phase = LlmStreamPhase::BeforeFirstVisibleEvent;
             let mut provider_stream = driver.stream(req.clone());
 
             while let Some(item) = provider_stream.next().await {
                 match item {
                     Ok(event) => {
-                        emitted_visible_event = true;
+                        phase = next_stream_phase(phase, &event);
                         events.push(Ok(event));
                     }
                     Err(error) => {
-                        if emitted_visible_event {
+                        if phase != LlmStreamPhase::BeforeFirstVisibleEvent {
                             events.push(Err(error));
                             return events;
                         }
