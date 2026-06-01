@@ -1,0 +1,31 @@
+[
+  "MessageStart",
+  {
+    "ToolCallStart": {
+      "id": "call-search-1",
+      "name": "web_search"
+    }
+  },
+  {
+    "ToolCallArgumentsDelta": {
+      "id": "call-search-1",
+      "delta": "{\"query\""
+    }
+  },
+  {
+    "ToolCallArgumentsDelta": {
+      "id": "call-search-1",
+      "delta": ":\"taiyi llm\"}"
+    }
+  },
+  {
+    "ToolCallEnd": {
+      "id": "call-search-1"
+    }
+  },
+  {
+    "MessageEnd": {
+      "finish_reason": "ToolCalls"
+    }
+  }
+]

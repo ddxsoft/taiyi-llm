@@ -1,0 +1,13 @@
+{
+  "error": {
+    "Provider": {
+      "kind": "Transient",
+      "provider_id": "openai-compatible",
+      "model": "gpt-4o-mini",
+      "status": 502,
+      "body_excerpt": "upstream closed stream after partial output",
+      "retry_after_ms": null
+    }
+  },
+  "stream_phase": "after_visible_event"
+}

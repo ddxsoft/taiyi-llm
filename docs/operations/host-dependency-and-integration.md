@@ -159,6 +159,9 @@ crates/zen-agent-llm-bridge/
 | `examples/zen_agent_tool_call_response_fixture.json` | `LlmResponse` → zen-agent tool call result 投影输入 |
 | `examples/zen_agent_provider_error_projection_fixture.json` | `LlmError` → zen-agent normalized provider error 投影输入 |
 | `examples/zen_agent_runtime_config_projection_fixture.json` | zen-agent ProviderProfile → `LlmRuntimeConfig` 投影形状 |
+| `examples/zen_agent_stream_text_events_fixture.json` | zen-agent streaming text delta projection input |
+| `examples/zen_agent_stream_tool_call_events_fixture.json` | zen-agent streaming tool-call delta projection input |
+| `examples/zen_agent_stream_error_projection_fixture.json` | zen-agent streaming provider error projection input |
 | `examples/provider_error_fixture.json` | 错误分类 |
 | `examples/fallback_event_fixture.json` | fallback 事件 |
 

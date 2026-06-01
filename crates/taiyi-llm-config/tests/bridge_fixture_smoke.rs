@@ -1,4 +1,6 @@
-use taiyi_llm_core::{LlmError, LlmRequest, LlmResponse};
+use std::collections::BTreeMap;
+
+use taiyi_llm_core::{LlmError, LlmRequest, LlmResponse, LlmStreamEvent};
 use taiyi_llm_config::{validate_runtime_config, LlmRuntimeConfig};
 use taiyi_llm_reliable::LlmFallbackEvent;
 
@@ -224,4 +226,82 @@ fn zen_agent_runtime_config_projection_fixture_validates() {
     assert_eq!(config.providers[0].id, "zen-openai-active");
     assert_eq!(config.profiles[0].id, "active-provider-profile");
     assert!(config.profiles[0].required_capabilities.tool_calling);
+}
+
+#[test]
+fn zen_agent_stream_text_events_fixture_deserializes() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        "zen_agent_stream_text_events_fixture.json",
+    ]);
+    let events: Vec<LlmStreamEvent> = serde_json::from_str(&fixture).unwrap();
+
+    assert!(matches!(events.first(), Some(LlmStreamEvent::MessageStart)));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, LlmStreamEvent::TextDelta(_))));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, LlmStreamEvent::Usage(_))));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, LlmStreamEvent::MessageEnd { .. })));
+}
+
+#[test]
+fn zen_agent_stream_tool_call_events_fixture_round_trips_arguments() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        "zen_agent_stream_tool_call_events_fixture.json",
+    ]);
+    let events: Vec<LlmStreamEvent> = serde_json::from_str(&fixture).unwrap();
+
+    assert!(matches!(events.first(), Some(LlmStreamEvent::MessageStart)));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, LlmStreamEvent::ToolCallStart { .. })));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, LlmStreamEvent::ToolCallEnd { .. })));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, LlmStreamEvent::MessageEnd { .. })));
+
+    let mut assembled = BTreeMap::<String, String>::new();
+    for event in events {
+        if let LlmStreamEvent::ToolCallArgumentsDelta { id, delta } = event {
+            assembled.entry(id).or_default().push_str(&delta);
+        }
+    }
+
+    assert_eq!(
+        assembled.get("call-search-1").map(String::as_str),
+        Some(r#"{"query":"taiyi llm"}"#)
+    );
+}
+
+#[test]
+fn zen_agent_stream_error_projection_fixture_deserializes_without_secrets() {
+    let fixture = read_fixture(&[
+        "..",
+        "..",
+        "examples",
+        "zen_agent_stream_error_projection_fixture.json",
+    ]);
+    let value: serde_json::Value = serde_json::from_str(&fixture).unwrap();
+    let error: LlmError = serde_json::from_value(value["error"].clone()).unwrap();
+    let serialized = serde_json::to_string(&value).unwrap();
+
+    assert_eq!(
+        value["stream_phase"].as_str(),
+        Some("after_visible_event")
+    );
+    assert!(format!("{error:?}").contains("Transient"));
+    assert!(!serialized.contains("sk-"));
+    assert!(!serialized.contains("Bearer "));
+    assert!(!serialized.contains("x-api-key"));
 }
