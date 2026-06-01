@@ -1,7 +1,7 @@
 # Taiyi LLM Test Coverage Matrix
 
 > 日期：2026-05-31
-> 版本：v0.2 M2
+> 版本：v0.2 M5
 
 | Capability | Crate | Test Target | Evidence | Status |
 | --- | --- | --- | --- | --- |
@@ -24,10 +24,15 @@
 | AgentOS provider error projection fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | provider error projection fixture covered without secret leakage | Covered |
 | AgentOS fallback event projection fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | fallback event projection fixture covered for host event sink input | Covered |
 | AgentOS runtime config projection fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | runtime config projection fixture validates with host route shape | Covered |
+| AgentOS bridge request/response/error/event/config projection | AgentOS host | `cargo test -p agentos-llm-bridge -q` | M5 validation rerun passed in `E:\taiyi-soft\tyagent-os\agentos` | Covered |
+| AgentOS provider main path wiring | AgentOS host | `cargo test -p agentos-provider --test taiyi_bridge_factory -q` | M5 validation rerun passed: 3 tests | Covered |
 | zen-agent tool-call request/response fixtures | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | tool-call request and response fixtures deserialize to shared contracts | Covered |
 | zen-agent provider error projection fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | provider error projection fixture covered without operator secret leakage | Covered |
 | zen-agent runtime config projection fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | runtime config projection fixture validates with tool-calling capability | Covered |
+| zen-agent bridge request/response/tool/error/event/config projection | zen-agent host | `cargo test -p zen-agent-llm-bridge -q` | M5 validation rerun passed in `E:\taiyi-soft\zen-agent` | Covered |
+| zen-agent service rollback wiring | zen-agent host | `cargo test -p zen-agent-service -q` | M5 validation rerun passed; rollback flag wiring remains in `ZEN_AGENT_LLM_PROVIDER_IMPL` | Covered |
+| zen-agent adapter parity | zen-agent host | `cargo test -p zen-agent-adapters --test openai_compatible_chat_model_smoke -q`; `cargo test -p zen-agent-adapters --test anthropic_compatible_chat_model_smoke -q` | M5 validation rerun passed: 7 OpenAI tests and 6 Anthropic tests | Covered |
 | Optional YAML parser | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --features yaml --test runtime_config_yaml -q` | 1 passed in M4 completion | Covered |
-| Workspace release gate | workspace | `cargo test --workspace -q` | 77 passed in M5 validation | Covered |
-| Host dependency boundary | workspace | `rg -n "agentos|zen-agent|tyagent|ChatModelPort|ModelRunner" crates` | no matches in M5 validation | Covered |
-| Secret leakage boundary | workspace | `rg -n "sk-test-secret|sk-live-secret|Bearer token-value|x-api-key" crates docs examples` | allowlist documented in M5 validation | Covered |
+| Workspace release gate | workspace | `cargo test --workspace -q` | M5 validation rerun passed | Covered |
+| Host dependency boundary | workspace | `rg -n "agentos|zen-agent|tyagent|ChatModelPort|ModelRunner" crates` | M5 validation rerun passed: no matches | Covered |
+| Secret leakage boundary | workspace | `rg -n "sk-test-secret|sk-live-secret|Bearer token-value|x-api-key" crates docs examples` | M5 validation rerun passed with documented allowlist matches only | Covered |

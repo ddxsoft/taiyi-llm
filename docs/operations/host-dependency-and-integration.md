@@ -156,7 +156,10 @@ crates/zen-agent-llm-bridge/
 2. `cargo update` 刷新 lockfile。
 3. bridge 代码仍在宿主 repo，通常无需回滚宿主 DB。
 
-详见 [回滚边界](../architecture/v0.1/2026-05-31-taiyi-llm-v0.1-rollback-boundary.md)。
+详见：
+
+- `docs/architecture/v0.2/2026-06-01-taiyi-llm-v0.2-rollback-boundary.md`
+- `docs/architecture/v0.2/2026-06-01-taiyi-llm-v0.2-known-limitations.md`
 
 ## 7. CI 建议（宿主仓库）
 
