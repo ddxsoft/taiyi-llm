@@ -325,3 +325,59 @@ async fn maps_anthropic_streaming_http_error_without_leaking_secret() {
     assert_eq!(*status, Some(401));
     assert!(!body_excerpt.as_ref().unwrap().contains("sk-ant-test-secret"));
 }
+
+#[tokio::test]
+async fn maps_malformed_anthropic_stream_event_to_schema_mismatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "event: message_start\n\
+             data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n\
+             event: content_block_delta\n\
+             data: {not-json sk-ant-test-secret}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let err = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap_err();
+
+    let LlmError::Provider {
+        kind,
+        body_excerpt,
+        ..
+    } = &err
+    else {
+        panic!("expected provider error");
+    };
+
+    assert_eq!(*kind, LlmFailureKind::SchemaMismatch);
+    assert!(!body_excerpt.as_ref().unwrap().contains("sk-ant-test-secret"));
+}
+
+#[tokio::test]
+async fn maps_anthropic_stream_without_message_stop_to_transient_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "event: message_start\n\
+             data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n\
+             event: content_block_delta\n\
+             data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let err = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap_err();
+
+    let LlmError::Provider { kind, .. } = &err else {
+        panic!("expected provider error");
+    };
+
+    assert_eq!(*kind, LlmFailureKind::Transient);
+}

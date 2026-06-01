@@ -374,12 +374,11 @@ struct AnthropicStreamError {
 #[serde(tag = "type")]
 enum AnthropicStreamContentBlock {
     #[serde(rename = "text")]
-    Text { text: Option<String> },
+    Text {},
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
         name: String,
-        input: Option<serde_json::Value>,
     },
 }
 
