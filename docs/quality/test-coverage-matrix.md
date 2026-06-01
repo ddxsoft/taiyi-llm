@@ -1,7 +1,7 @@
 # Taiyi LLM Test Coverage Matrix
 
 > 日期：2026-06-01
-> 版本：v0.3 M5
+> 版本：v0.3 M6
 
 | Capability | Crate | Test Target | Evidence | Status |
 | --- | --- | --- | --- | --- |
@@ -47,3 +47,7 @@
 | AgentOS v0.3 complete-only compatibility | AgentOS host | `cargo test -p agentos-llm-bridge -q`; `cargo test -p agentos-provider --test taiyi_bridge_factory -q` | v0.3 M5 final validation passed: bridge suite passed and provider wiring test passed with 3 tests | Covered |
 | AgentOS no-stream scope creep | AgentOS host | `rg -n "LlmStreamEvent|stream\(" crates\agentos-llm-bridge crates\agentos-provider` | v0.3 M5 final validation returned no matches | Covered |
 | Host dependency release gate | zen-agent + AgentOS hosts | `rg -n "path = .*taiyi-llm" ...`; `rg -n 'tag = "v0\.3\.0"|taiyi-llm' ...` | Blocked in v0.3 M5: zen-agent uses local path deps; AgentOS still pins v0.2.1 | Blocked |
+| Provider option allowlist boundary | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test runtime_config_smoke -q` | M6 validation accepts provider-wire keys and rejects catalog/cost/host UI keys | Covered |
+| Ollama v0.3 scope | `taiyi-llm-adapters` / docs | `cargo test -p taiyi-llm-adapters -q`; `docs/architecture/v0.3/2026-06-01-taiyi-llm-v0.3-ollama-scope.md` | M6 records Ollama as config-addressable only and a known limitation for runtime support | Limited |
+| v0.3 release closure | workspace + hosts | `cargo test --workspace -q`; host dependency scans; tag scan; boundary scans | M6 release closure records shared evidence and current host/tag blockers | Blocked |
+| v0.3 rollback boundary | docs | `docs/architecture/v0.3/2026-06-01-taiyi-llm-v0.3-rollback-boundary.md` | Hosts can pin `v0.2.x` or disable streaming path while preserving host-owned rollback wiring | Covered |

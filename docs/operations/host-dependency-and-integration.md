@@ -35,6 +35,16 @@ git push origin v0.2.0
 
 Tag 命名：`v{major}.{minor}.{patch}`，与 crate version 对齐。
 
+### 1.2 v0.3 release gate
+
+`v0.3` 和 `v0.2.x` 的关键区别是：host release mode 不允许长期停留在 path dependencies。`zen-agent` 和 AgentOS 只有在以下条件同时满足后，才能把 `v0.3` 记作 release-ready：
+
+- 远程仓库已存在 `v0.3.0` git tag。
+- 宿主根 `Cargo.toml` 提交的是 `tag = "v0.3.0"`。
+- `Cargo.lock` 已刷新到对应 git commit。
+
+如果 `v0.3.0` tag 还不存在，宿主可以继续本机联调，但不能把 path dependency 状态当成正式发布模式。
+
 ## 2. 宿主 workspace 依赖（提交到 Git）
 
 在宿主根 `Cargo.toml` 的 `[workspace.dependencies]` 中集中声明（完整片段见 `docs/operations/templates/host-workspace-dependencies.toml.example`）：
@@ -85,6 +95,30 @@ taiyi-llm-config = { workspace = true }
 ```
 
 首次接入或 bump tag 后，在宿主仓库执行 `cargo update -p taiyi-llm-core`（或 `cargo build`）以刷新 `Cargo.lock` 中的 git commit。
+
+### 2.2 v0.3 streaming release tag
+
+当 `v0.3.0` tag 创建后，宿主 release-mode 依赖应切换到：
+
+```toml
+taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
+taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
+taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
+taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
+```
+
+`v0.3` release closure covers:
+
+- OpenAI-compatible streaming.
+- Anthropic streaming.
+- reliable `stream_phase` fallback metadata.
+- provider option allowlist validation.
+
+`v0.3` does not claim:
+
+- Ollama runtime adapter support.
+- model catalog or cost metadata.
+- host TUI or profile semantics in the shared repo.
 
 ## 3. 本机 path 覆盖（不提交）
 
@@ -180,6 +214,12 @@ crates/zen-agent-llm-bridge/
 2. 宿主 `Cargo.toml` bump `tag = "v0.2.x"`。
 3. `cargo update` + 跑 bridge 与 Port 集成测试。
 4. 分别合并 AgentOS / zen-agent PR（允许不同步）。
+
+对于 `v0.3`，额外检查：
+
+- 不提交长期 `path = "../../../taiyi-llm/..."` 依赖。
+- `zen-agent-llm-bridge` 的 streaming tests 在 `v0.3.0` tag 模式下重跑。
+- AgentOS 仍以 `complete()` 路径通过 bridge/provider tests。
 
 ### 回滚
 
