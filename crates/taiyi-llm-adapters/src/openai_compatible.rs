@@ -1,4 +1,8 @@
-use std::time::Duration;
+use std::{pin::Pin, time::Duration};
+
+use futures_core::Stream;
+use futures_util::{stream, StreamExt};
+use taiyi_llm_core::{LlmError, LlmStreamEvent};
 
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleDriverConfig {
@@ -137,10 +141,30 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
             ),
         ))
     }
+
+    fn stream(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let driver = self.clone();
+        Box::pin(stream::once(async move { driver.open_stream(req).await }).flatten())
+    }
 }
 
 impl OpenAiCompatibleDriver {
     fn request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+        self.request_body_with_stream(req, false)
+    }
+
+    fn streaming_request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+        self.request_body_with_stream(req, true)
+    }
+
+    fn request_body_with_stream(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+        stream: bool,
+    ) -> serde_json::Value {
         let mut messages = Vec::new();
 
         if let Some(system) = req.system {
@@ -208,8 +232,101 @@ impl OpenAiCompatibleDriver {
                 serde_json::json!({ "type": "json_object" }),
             );
         }
+        if stream {
+            object.insert("stream".to_string(), serde_json::json!(true));
+            object.insert(
+                "stream_options".to_string(),
+                serde_json::json!({ "include_usage": true }),
+            );
+        }
 
         body
+    }
+
+    async fn open_stream(
+        self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let url = format!(
+            "{}/chat/completions",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let body = self.streaming_request_body(req);
+        let mut request = self.client.post(url).json(&body);
+
+        if let Some(api_key) = &self.config.api_key {
+            request = request.bearer_auth(api_key);
+        }
+
+        match request.send().await {
+            Ok(response) => self.stream_from_response(response).await,
+            Err(err) => Box::pin(stream::once(async move {
+                Err(taiyi_llm_core::LlmError::Provider {
+                    kind: taiyi_llm_core::LlmFailureKind::Transient,
+                    provider_id: Some(self.config.provider_id),
+                    model: Some(self.config.model),
+                    status: None,
+                    body_excerpt: None,
+                    retry_after_ms: None,
+                    source: Some(Box::new(err)),
+                })
+            })),
+        }
+    }
+
+    async fn stream_from_response(
+        self,
+        response: reqwest::Response,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let response_text = match response.text().await {
+            Ok(text) => text,
+            Err(err) => {
+                return Box::pin(stream::once(async move {
+                    Err(taiyi_llm_core::LlmError::Provider {
+                        kind: taiyi_llm_core::LlmFailureKind::Transient,
+                        provider_id: Some(self.config.provider_id),
+                        model: Some(self.config.model),
+                        status: Some(status.as_u16()),
+                        body_excerpt: None,
+                        retry_after_ms: None,
+                        source: Some(Box::new(err)),
+                    })
+                }));
+            }
+        };
+
+        if !status.is_success() {
+            let kind = crate::error_classification::classify_provider_error(
+                status.as_u16(),
+                retry_after.as_deref(),
+                &response_text,
+            );
+            let err = taiyi_llm_core::LlmError::provider(
+                kind.clone(),
+                Some(self.config.provider_id),
+                Some(self.config.model),
+                Some(status.as_u16()),
+                Some(crate::error_classification::bounded_body_excerpt(
+                    &response_text,
+                    self.config.response_excerpt_chars,
+                )),
+                retry_after_ms(&kind),
+            );
+            return Box::pin(stream::once(async move { Err(err) }));
+        }
+
+        Box::pin(stream::iter(parse_openai_stream_events(
+            &response_text,
+            &self.config.provider_id,
+            &self.config.model,
+            self.config.response_excerpt_chars,
+        )))
     }
 }
 
@@ -249,6 +366,40 @@ struct OpenAiUsage {
     prompt_tokens: Option<u32>,
     completion_tokens: Option<u32>,
     total_tokens: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiStreamChunk {
+    #[serde(default)]
+    choices: Vec<OpenAiStreamChoice>,
+    usage: Option<OpenAiUsage>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiStreamChoice {
+    #[serde(default)]
+    delta: OpenAiStreamDelta,
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct OpenAiStreamDelta {
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<OpenAiStreamToolCallDelta>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiStreamToolCallDelta {
+    index: Option<usize>,
+    id: Option<String>,
+    function: Option<OpenAiStreamFunctionDelta>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiStreamFunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
 }
 
 impl OpenAiChatResponse {
@@ -357,6 +508,66 @@ fn openai_finish_reason(reason: String) -> taiyi_llm_core::LlmFinishReason {
         "content_filter" => taiyi_llm_core::LlmFinishReason::ContentFilter,
         _ => taiyi_llm_core::LlmFinishReason::Other(reason),
     }
+}
+
+fn parse_openai_stream_events(
+    response_text: &str,
+    provider_id: &str,
+    model: &str,
+    response_excerpt_chars: usize,
+) -> Vec<Result<LlmStreamEvent, LlmError>> {
+    let mut events = vec![Ok(LlmStreamEvent::MessageStart)];
+    for line in response_text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            continue;
+        }
+        let chunk: OpenAiStreamChunk = match serde_json::from_str(data) {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                events.push(Err(taiyi_llm_core::LlmError::Provider {
+                    kind: taiyi_llm_core::LlmFailureKind::SchemaMismatch,
+                    provider_id: Some(provider_id.to_string()),
+                    model: Some(model.to_string()),
+                    status: None,
+                    body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
+                        data,
+                        response_excerpt_chars,
+                    )),
+                    retry_after_ms: None,
+                    source: Some(Box::new(err)),
+                }));
+                return events;
+            }
+        };
+
+        if let Some(usage) = chunk.usage {
+            events.push(Ok(LlmStreamEvent::Usage(taiyi_llm_core::LlmUsage {
+                input_tokens: usage.prompt_tokens,
+                output_tokens: usage.completion_tokens,
+                total_tokens: usage.total_tokens,
+            })));
+        }
+
+        for choice in chunk.choices {
+            if let Some(content) = choice.delta.content.filter(|content| !content.is_empty()) {
+                events.push(Ok(LlmStreamEvent::TextDelta(content)));
+            }
+            if let Some(reason) = choice.finish_reason {
+                events.push(Ok(LlmStreamEvent::MessageEnd {
+                    finish_reason: Some(openai_finish_reason(reason)),
+                }));
+            }
+        }
+    }
+    events
 }
 
 fn retry_after_ms(kind: &taiyi_llm_core::LlmFailureKind) -> Option<u64> {

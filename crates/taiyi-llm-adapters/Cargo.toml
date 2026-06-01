@@ -7,6 +7,9 @@ repository.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+futures-util.workspace = true
 httpdate = "1"
 reqwest.workspace = true
 serde.workspace = true
