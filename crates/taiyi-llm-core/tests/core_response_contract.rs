@@ -28,6 +28,27 @@ fn response_can_carry_text_tool_calls_usage_and_finish_reason() {
 }
 
 #[test]
+fn assistant_response_can_represent_empty_content_with_or_without_tool_calls() {
+    let tool_only = LlmAssistantMessage {
+        content: Vec::new(),
+        tool_calls: vec![LlmToolCall {
+            id: "call-1".to_string(),
+            name: "lookup_project_status".to_string(),
+            arguments_json: serde_json::json!({"project_id": "taiyi-llm"}),
+        }],
+    };
+    let empty_text = LlmAssistantMessage {
+        content: Vec::new(),
+        tool_calls: Vec::new(),
+    };
+
+    assert!(tool_only.content.is_empty());
+    assert_eq!(tool_only.tool_calls.len(), 1);
+    assert!(empty_text.content.is_empty());
+    assert!(empty_text.tool_calls.is_empty());
+}
+
+#[test]
 fn raw_provider_response_is_excerpt_first() {
     let raw = RawProviderResponse {
         provider_id: "openai-compatible".to_string(),

@@ -261,6 +261,7 @@ impl OpenAiChatResponse {
         let content = choice
             .as_ref()
             .and_then(|choice| choice.message.content.clone())
+            .filter(|content| !content.is_empty())
             .map(taiyi_llm_core::LlmContentBlock::Text)
             .into_iter()
             .collect();

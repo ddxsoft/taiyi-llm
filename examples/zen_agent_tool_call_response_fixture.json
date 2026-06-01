@@ -6,7 +6,13 @@
         "id": "call_lookup_project_status_1",
         "name": "lookup_project_status",
         "arguments_json": {
-          "project_id": "taiyi-llm"
+          "project_id": "taiyi-llm",
+          "filters": {
+            "milestones": [
+              "v0.2.1"
+            ],
+            "include_closed": false
+          }
         }
       }
     ]
