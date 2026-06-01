@@ -1,0 +1,130 @@
+use std::{
+    collections::{BTreeMap, VecDeque},
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+use futures_util::{stream, Stream, StreamExt};
+use taiyi_llm_core::{
+    LlmDriver, LlmError, LlmFailureKind, LlmRequest, LlmResponse, LlmStreamEvent,
+};
+use taiyi_llm_reliable::{
+    LlmDriverFactory, LlmFallbackPolicy, LlmRoute, RecordingFallbackEventSink,
+    ReliableLlmDriverBuilder,
+};
+
+type StreamItem = Result<LlmStreamEvent, LlmError>;
+type PlannedStreams = Arc<Mutex<VecDeque<Vec<StreamItem>>>>;
+
+#[derive(Clone)]
+struct PlannedStreamDriver {
+    streams: PlannedStreams,
+}
+
+#[async_trait]
+impl LlmDriver for PlannedStreamDriver {
+    async fn complete(&self, _req: LlmRequest) -> Result<LlmResponse, LlmError> {
+        Err(LlmError::unsupported("complete unused in streaming tests"))
+    }
+
+    fn stream(
+        &self,
+        _req: LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let events = self
+            .streams
+            .lock()
+            .expect("planned streams mutex poisoned")
+            .pop_front()
+            .expect("planned stream exhausted");
+        Box::pin(stream::iter(events))
+    }
+}
+
+#[derive(Clone, Default)]
+struct PlannedStreamFactory {
+    streams_by_route: Arc<Mutex<BTreeMap<String, PlannedStreams>>>,
+}
+
+impl PlannedStreamFactory {
+    fn with_route(self, route_id: &str, streams: Vec<Vec<StreamItem>>) -> Self {
+        self.streams_by_route
+            .lock()
+            .expect("planned factory mutex poisoned")
+            .insert(
+                route_id.to_string(),
+                Arc::new(Mutex::new(VecDeque::from(streams))),
+            );
+        self
+    }
+}
+
+#[async_trait]
+impl LlmDriverFactory for PlannedStreamFactory {
+    async fn build_driver(&self, route: &LlmRoute) -> Result<Arc<dyn LlmDriver>, LlmError> {
+        let streams = self
+            .streams_by_route
+            .lock()
+            .expect("planned factory mutex poisoned")
+            .get(&route.route_id)
+            .cloned()
+            .expect("missing planned route");
+        Ok(Arc::new(PlannedStreamDriver { streams }))
+    }
+}
+
+fn provider_error(kind: LlmFailureKind) -> LlmError {
+    LlmError::provider(
+        kind,
+        Some("test-provider".to_string()),
+        Some("test-model".to_string()),
+        None,
+        None,
+        None,
+    )
+}
+
+fn provider_error_with_metadata(
+    kind: LlmFailureKind,
+    status: Option<u16>,
+    body_excerpt: Option<&str>,
+    retry_after_ms: Option<u64>,
+) -> LlmError {
+    LlmError::provider(
+        kind,
+        Some("test-provider".to_string()),
+        Some("test-model".to_string()),
+        status,
+        body_excerpt.map(str::to_string),
+        retry_after_ms,
+    )
+}
+
+fn test_policy() -> LlmFallbackPolicy {
+    LlmFallbackPolicy {
+        base_backoff_ms: 0,
+        max_backoff_ms: 0,
+        suppress_ttl_ms: 10_000,
+        ..LlmFallbackPolicy::default()
+    }
+}
+
+fn empty_request() -> LlmRequest {
+    LlmRequest {
+        messages: Vec::new(),
+        system: None,
+        tools: Vec::new(),
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        metadata: Default::default(),
+    }
+}
+
+async fn collect_stream(
+    driver: &impl LlmDriver,
+    req: LlmRequest,
+) -> Vec<Result<LlmStreamEvent, LlmError>> {
+    driver.stream(req).collect::<Vec<_>>().await
+}
