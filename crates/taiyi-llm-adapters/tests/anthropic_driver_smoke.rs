@@ -4,7 +4,7 @@ use taiyi_llm_core::{
     LlmRequestMetadata, LlmTool, LlmToolParameterSchema,
 };
 use wiremock::{
-    matchers::{method, path},
+    matchers::{body_json, method, path},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -100,6 +100,218 @@ async fn maps_anthropic_tool_use_response() {
 }
 
 #[tokio::test]
+async fn maps_anthropic_tool_use_with_nested_arguments_and_text() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "content": [
+                { "type": "text", "text": "I need to check the project status." },
+                {
+                    "type": "tool_use",
+                    "id": "toolu_lookup_1",
+                    "name": "lookup_project_status",
+                    "input": {
+                        "project_id": "taiyi-llm",
+                        "filters": {
+                            "milestones": ["v0.2.1"],
+                            "include_closed": false
+                        }
+                    }
+                }
+            ],
+            "stop_reason": "tool_use",
+            "usage": { "input_tokens": 42, "output_tokens": 9 }
+        })))
+        .mount(&server)
+        .await;
+
+    let response = test_driver(&server, None)
+        .complete(empty_request())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        response.message.content,
+        vec![LlmContentBlock::Text(
+            "I need to check the project status.".to_string()
+        )]
+    );
+    assert_eq!(response.message.tool_calls.len(), 1);
+    assert_eq!(response.message.tool_calls[0].id, "toolu_lookup_1");
+    assert_eq!(response.message.tool_calls[0].name, "lookup_project_status");
+    assert_eq!(
+        response.message.tool_calls[0].arguments_json,
+        serde_json::json!({
+            "project_id": "taiyi-llm",
+            "filters": {
+                "milestones": ["v0.2.1"],
+                "include_closed": false
+            }
+        })
+    );
+    assert_eq!(response.finish_reason, Some(LlmFinishReason::ToolCalls));
+}
+
+#[tokio::test]
+async fn sends_anthropic_tool_use_replay_and_tool_result_blocks() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_json(serde_json::json!({
+            "model": "claude-test",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "toolu_lookup_1",
+                        "name": "lookup_project_status",
+                        "input": {
+                            "project_id": "taiyi-llm",
+                            "filters": {
+                                "milestones": ["v0.2.1"],
+                                "include_closed": false
+                            }
+                        }
+                    }]
+                },
+                {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_lookup_1",
+                        "content": "v0.2.1 M2 complete; M3 planned."
+                    }]
+                }
+            ],
+            "max_tokens": 1024
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "content": [{ "type": "text", "text": "ack" }],
+            "stop_reason": "end_turn"
+        })))
+        .mount(&server)
+        .await;
+
+    let response = test_driver(&server, None)
+        .complete(anthropic_tool_result_round_trip_request())
+        .await
+        .unwrap();
+
+    assert_eq!(response.finish_reason, Some(LlmFinishReason::Stop));
+}
+
+#[tokio::test]
+async fn maps_anthropic_stop_reasons_to_shared_finish_reasons() {
+    let cases = [
+        (Some("end_turn"), Some(LlmFinishReason::Stop)),
+        (Some("stop_sequence"), Some(LlmFinishReason::Stop)),
+        (Some("max_tokens"), Some(LlmFinishReason::Length)),
+        (Some("tool_use"), Some(LlmFinishReason::ToolCalls)),
+        (
+            Some("model_context_window_exceeded"),
+            Some(LlmFinishReason::Other(
+                "model_context_window_exceeded".to_string(),
+            )),
+        ),
+        (None, None),
+    ];
+
+    for (provider_reason, expected) in cases {
+        assert_eq!(
+            complete_with_anthropic_stop_reason(provider_reason).await,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn maps_anthropic_usage_tokens_to_llm_usage() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "content": [{ "type": "text", "text": "done" }],
+            "usage": { "input_tokens": 11, "output_tokens": 7 }
+        })))
+        .mount(&server)
+        .await;
+
+    let usage = test_driver(&server, None)
+        .complete(empty_request())
+        .await
+        .unwrap()
+        .usage
+        .unwrap();
+
+    assert_eq!(usage.input_tokens, Some(11));
+    assert_eq!(usage.output_tokens, Some(7));
+    assert_eq!(usage.total_tokens, Some(18));
+}
+
+#[tokio::test]
+async fn preserves_absent_anthropic_usage_fields_as_none() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "content": [{ "type": "text", "text": "done" }],
+            "usage": { "input_tokens": 11 }
+        })))
+        .mount(&server)
+        .await;
+
+    let usage = test_driver(&server, None)
+        .complete(empty_request())
+        .await
+        .unwrap()
+        .usage
+        .unwrap();
+
+    assert_eq!(usage.input_tokens, Some(11));
+    assert_eq!(usage.output_tokens, None);
+    assert_eq!(usage.total_tokens, None);
+}
+
+#[tokio::test]
+async fn maps_invalid_anthropic_tool_use_payload_to_non_retryable_provider_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_bad_1",
+                "name": "lookup_project_status",
+                "input": "not-an-object"
+            }],
+            "stop_reason": "tool_use"
+        })))
+        .mount(&server)
+        .await;
+
+    let err = test_driver(&server, None)
+        .complete(empty_request())
+        .await
+        .unwrap_err();
+
+    let LlmError::Provider {
+        kind,
+        status,
+        body_excerpt,
+        ..
+    } = &err
+    else {
+        panic!("expected provider error");
+    };
+
+    assert_eq!(*kind, LlmFailureKind::NonRetryable);
+    assert_eq!(*status, Some(200));
+    assert!(body_excerpt.as_ref().unwrap().contains("tool_use"));
+}
+
+#[tokio::test]
 async fn maps_anthropic_http_error_without_leaking_secret() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -156,4 +368,61 @@ fn empty_request() -> LlmRequest {
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
     }
+}
+
+fn anthropic_tool_result_round_trip_request() -> LlmRequest {
+    LlmRequest {
+        messages: vec![
+            LlmMessage::Assistant {
+                content: None,
+                tool_calls: vec![taiyi_llm_core::LlmToolCall {
+                    id: "toolu_lookup_1".to_string(),
+                    name: "lookup_project_status".to_string(),
+                    arguments_json: serde_json::json!({
+                        "project_id": "taiyi-llm",
+                        "filters": {
+                            "milestones": ["v0.2.1"],
+                            "include_closed": false
+                        }
+                    }),
+                }],
+            },
+            LlmMessage::Tool {
+                tool_call_id: "toolu_lookup_1".to_string(),
+                content: vec![LlmContentBlock::Text(
+                    "v0.2.1 M2 complete; M3 planned.".to_string(),
+                )],
+            },
+        ],
+        system: None,
+        tools: Vec::new(),
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        metadata: LlmRequestMetadata::default(),
+    }
+}
+
+async fn complete_with_anthropic_stop_reason(reason: Option<&str>) -> Option<LlmFinishReason> {
+    let server = MockServer::start().await;
+    let mut body = serde_json::json!({
+        "content": [{ "type": "text", "text": "done" }]
+    });
+    if let Some(reason) = reason {
+        body.as_object_mut()
+            .unwrap()
+            .insert("stop_reason".to_string(), serde_json::json!(reason));
+    }
+
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+
+    test_driver(&server, None)
+        .complete(empty_request())
+        .await
+        .unwrap()
+        .finish_reason
 }

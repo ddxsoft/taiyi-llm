@@ -34,6 +34,26 @@ fn maps_auth_rate_limit_context_timeout_overload_and_invalid_request() {
 }
 
 #[test]
+fn maps_anthropic_tool_schema_errors_to_invalid_request() {
+    assert_eq!(
+        classify_provider_error(
+            400,
+            None,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"tools.0.input_schema: invalid JSON schema"}}"#,
+        ),
+        LlmFailureKind::InvalidRequest
+    );
+    assert_eq!(
+        classify_provider_error(
+            422,
+            None,
+            r#"{"error":{"message":"tool_use input does not match schema"}}"#,
+        ),
+        LlmFailureKind::InvalidRequest
+    );
+}
+
+#[test]
 fn retry_after_supports_seconds_and_omits_invalid_values() {
     assert_eq!(parse_retry_after_ms(Some("3")), Some(3_000));
     assert_eq!(parse_retry_after_ms(Some("not-a-number")), None);

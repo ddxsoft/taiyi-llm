@@ -133,13 +133,14 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
                 }
             })?;
 
-        Ok(body.into_llm_response(
+        body.into_llm_response(
             self.config.provider_id.clone(),
+            self.config.model.clone(),
             crate::error_classification::bounded_body_excerpt(
                 &response_text,
                 self.config.response_excerpt_chars,
             ),
-        ))
+        )
     }
 }
 
@@ -208,8 +209,9 @@ impl AnthropicMessageResponse {
     fn into_llm_response(
         self,
         provider_id: String,
+        model: String,
         body_excerpt: String,
-    ) -> taiyi_llm_core::LlmResponse {
+    ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
         let mut content = Vec::new();
         let mut tool_calls = Vec::new();
 
@@ -219,16 +221,18 @@ impl AnthropicMessageResponse {
                     content.push(taiyi_llm_core::LlmContentBlock::Text(text));
                 }
                 AnthropicContentBlock::ToolUse { id, name, input } => {
+                    let arguments_json =
+                        validate_tool_input(input, &provider_id, &model, &body_excerpt)?;
                     tool_calls.push(taiyi_llm_core::LlmToolCall {
                         id,
                         name,
-                        arguments_json: input,
+                        arguments_json,
                     });
                 }
             }
         }
 
-        taiyi_llm_core::LlmResponse {
+        Ok(taiyi_llm_core::LlmResponse {
             message: taiyi_llm_core::LlmAssistantMessage {
                 content,
                 tool_calls,
@@ -250,8 +254,28 @@ impl AnthropicMessageResponse {
                 body_excerpt,
                 json: None,
             }),
-        }
+        })
     }
+}
+
+fn validate_tool_input(
+    input: serde_json::Value,
+    provider_id: &str,
+    model: &str,
+    body_excerpt: &str,
+) -> Result<serde_json::Value, taiyi_llm_core::LlmError> {
+    if input.is_object() {
+        return Ok(input);
+    }
+
+    Err(taiyi_llm_core::LlmError::provider(
+        taiyi_llm_core::LlmFailureKind::NonRetryable,
+        Some(provider_id.to_string()),
+        Some(model.to_string()),
+        Some(200),
+        Some(body_excerpt.to_string()),
+        None,
+    ))
 }
 
 fn anthropic_message(message: taiyi_llm_core::LlmMessage) -> serde_json::Value {

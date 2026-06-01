@@ -1,0 +1,35 @@
+{
+  "message": {
+    "content": [
+      {
+        "Text": "I need to check the project status."
+      }
+    ],
+    "tool_calls": [
+      {
+        "id": "toolu_lookup_1",
+        "name": "lookup_project_status",
+        "arguments_json": {
+          "project_id": "taiyi-llm",
+          "filters": {
+            "milestones": [
+              "v0.2.1"
+            ],
+            "include_closed": false
+          }
+        }
+      }
+    ]
+  },
+  "usage": {
+    "input_tokens": 42,
+    "output_tokens": 9,
+    "total_tokens": 51
+  },
+  "finish_reason": "ToolCalls",
+  "raw_provider_response": {
+    "provider_id": "anthropic-primary",
+    "body_excerpt": "assistant requested lookup_project_status tool use",
+    "json": null
+  }
+}
