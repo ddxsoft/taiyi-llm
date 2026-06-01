@@ -402,6 +402,12 @@ struct OpenAiStreamFunctionDelta {
     arguments: Option<String>,
 }
 
+#[derive(Debug, Default)]
+struct OpenAiStreamToolState {
+    ids_by_index: std::collections::BTreeMap<usize, String>,
+    open_ids: std::collections::BTreeSet<String>,
+}
+
 impl OpenAiChatResponse {
     fn into_llm_response(
         self,
@@ -517,6 +523,7 @@ fn parse_openai_stream_events(
     response_excerpt_chars: usize,
 ) -> Vec<Result<LlmStreamEvent, LlmError>> {
     let mut events = vec![Ok(LlmStreamEvent::MessageStart)];
+    let mut tool_state = OpenAiStreamToolState::default();
     for line in response_text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with(':') {
@@ -559,6 +566,38 @@ fn parse_openai_stream_events(
         for choice in chunk.choices {
             if let Some(content) = choice.delta.content.filter(|content| !content.is_empty()) {
                 events.push(Ok(LlmStreamEvent::TextDelta(content)));
+            }
+            for tool_delta in choice.delta.tool_calls {
+                let index = tool_delta.index.unwrap_or(0);
+                if let Some(id) = tool_delta.id.clone() {
+                    tool_state.ids_by_index.insert(index, id);
+                }
+                let Some(id) = tool_state.ids_by_index.get(&index).cloned() else {
+                    continue;
+                };
+                if let Some(function) = tool_delta.function {
+                    if let Some(name) = function.name {
+                        if tool_state.open_ids.insert(id.clone()) {
+                            events.push(Ok(LlmStreamEvent::ToolCallStart {
+                                id: id.clone(),
+                                name,
+                            }));
+                        }
+                    }
+                    if let Some(arguments) =
+                        function.arguments.filter(|arguments| !arguments.is_empty())
+                    {
+                        events.push(Ok(LlmStreamEvent::ToolCallArgumentsDelta {
+                            id,
+                            delta: arguments,
+                        }));
+                    }
+                }
+            }
+            if matches!(choice.finish_reason.as_deref(), Some("tool_calls")) {
+                for id in std::mem::take(&mut tool_state.open_ids) {
+                    events.push(Ok(LlmStreamEvent::ToolCallEnd { id }));
+                }
             }
             if let Some(reason) = choice.finish_reason {
                 events.push(Ok(LlmStreamEvent::MessageEnd {
