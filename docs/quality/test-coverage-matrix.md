@@ -1,7 +1,7 @@
 # Taiyi LLM Test Coverage Matrix
 
 > 日期：2026-06-01
-> 版本：v0.2.1 M5
+> 版本：v0.3 M5
 
 | Capability | Crate | Test Target | Evidence | Status |
 | --- | --- | --- | --- | --- |
@@ -29,11 +29,21 @@
 | zen-agent tool-call request/response fixtures | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | tool-call request and response fixtures deserialize to shared contracts | Covered |
 | zen-agent provider error projection fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | provider error projection fixture covered without operator secret leakage | Covered |
 | zen-agent runtime config projection fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | runtime config projection fixture validates with tool-calling capability | Covered |
+| v0.3 zen-agent stream text fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | 14 passed in v0.3 M5 final validation; text delta fixture deserializes to `LlmStreamEvent` | Covered |
+| v0.3 zen-agent stream tool-call fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | 14 passed in v0.3 M5 final validation; tool-call delta fixture round-trips assembled arguments | Covered |
+| v0.3 zen-agent stream error fixture | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --test bridge_fixture_smoke -q` | 14 passed in v0.3 M5 final validation; stream error fixture remains bounded and secret-free | Covered |
 | zen-agent bridge request/response/tool/error/event/config projection | zen-agent host | `cargo test -p zen-agent-llm-bridge -q` | M5 validation rerun passed after host bridge updates | Covered |
+| zen-agent Taiyi stream projection | zen-agent host | `cargo test -p zen-agent-llm-bridge --test stream_projection -q` | 3 passed in v0.3 M5 final validation; covers text, tool-call delta round-trip, and provider error projection | Covered |
+| zen-agent fallback `stream_phase` projection | zen-agent host | `cargo test -p zen-agent-llm-bridge -q` | v0.3 M5 final validation passed; `event_projection.rs` covers `stream_phase` payload propagation | Covered |
+| zen-agent Taiyi streaming capability metadata | zen-agent host | `cargo test -p zen-agent-llm-bridge --test public_api_smoke -q` | 2 passed in v0.3 M5 final validation; capability metadata reports validated streaming support | Covered |
 | zen-agent service rollback wiring | zen-agent host | `cargo test -p zen-agent-service -q` | M5 validation rerun passed; rollback flag wiring remains in `ZEN_AGENT_LLM_PROVIDER_IMPL` | Covered |
 | zen-agent adapter parity | zen-agent host | `cargo test -p zen-agent-adapters --test openai_compatible_chat_model_smoke -q`; `cargo test -p zen-agent-adapters --test anthropic_compatible_chat_model_smoke -q` | M5 validation rerun passed: 7 OpenAI tests and 6 Anthropic tests | Covered |
 | zen-agent app workflow parity | zen-agent host | `cargo test -p zen-agent-app --test mcp_operator_workflow_smoke -q` | M5 validation rerun passed: 5 workflow tests | Covered |
 | Optional YAML parser | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --features yaml --test runtime_config_yaml -q` | 1 passed in M4 completion | Covered |
 | Workspace release gate | workspace | `cargo test --workspace -q` | M5 validation rerun passed | Covered |
 | Host dependency boundary | workspace | `rg -n "agentos|zen-agent|tyagent|ChatModelPort|ModelRunner" crates` | M5 validation rerun passed: no matches | Covered |
+| v0.3 shared boundary denylist | workspace | `rg -n "agentos|zen-agent|tyagent|ChatModelPort|ModelRunner|ProviderProfile|readiness|trust|TUI" crates` | v0.3 M5 final validation matched only config denylist strings for `trust` and `readiness` | Covered |
 | Secret leakage boundary | workspace | `rg -n "api_key|secret|Bearer |x-api-key|sk-" crates docs examples` | M5 validation rerun passed with documented allowlist matches only | Covered |
+| AgentOS v0.3 complete-only compatibility | AgentOS host | `cargo test -p agentos-llm-bridge -q`; `cargo test -p agentos-provider --test taiyi_bridge_factory -q` | v0.3 M5 final validation passed: bridge suite passed and provider wiring test passed with 3 tests | Covered |
+| AgentOS no-stream scope creep | AgentOS host | `rg -n "LlmStreamEvent|stream\(" crates\agentos-llm-bridge crates\agentos-provider` | v0.3 M5 final validation returned no matches | Covered |
+| Host dependency release gate | zen-agent + AgentOS hosts | `rg -n "path = .*taiyi-llm" ...`; `rg -n 'tag = "v0\.3\.0"|taiyi-llm' ...` | Blocked in v0.3 M5: zen-agent uses local path deps; AgentOS still pins v0.2.1 | Blocked |
