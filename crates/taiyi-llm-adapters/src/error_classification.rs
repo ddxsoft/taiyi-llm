@@ -146,13 +146,24 @@ fn redact_bearer_tokens(value: &str) -> String {
 fn redact_json_secrets(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(object) => {
-            for (key, value) in object {
-                if matches_secret_key(key) {
-                    *value = serde_json::Value::String("[REDACTED]".to_string());
+            let original = std::mem::take(object);
+            let mut redacted = serde_json::Map::new();
+            let mut redacted_count = 0usize;
+
+            for (key, mut value) in original {
+                if matches_secret_key(&key) {
+                    redacted_count += 1;
+                    redacted.insert(
+                        format!("redacted_{redacted_count}"),
+                        serde_json::Value::String("[REDACTED]".to_string()),
+                    );
                 } else {
-                    redact_json_secrets(value);
+                    redact_json_secrets(&mut value);
+                    redacted.insert(key, value);
                 }
             }
+
+            *object = redacted;
         }
         serde_json::Value::Array(values) => {
             for value in values {
@@ -170,5 +181,8 @@ fn redact_json_secrets(value: &mut serde_json::Value) {
 
 fn matches_secret_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
-    matches!(key.as_str(), "api_key" | "authorization" | "x-api-key")
+    matches!(
+        key.as_str(),
+        "api_key" | "authorization" | "x-api-key" | "raw_chunk"
+    )
 }

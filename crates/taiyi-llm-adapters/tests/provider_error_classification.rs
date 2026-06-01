@@ -122,3 +122,25 @@ fn anthropic_error_excerpt_is_bounded_and_redacts_x_api_key_shape() {
     assert!(!excerpt.contains("sk-ant-secret-value"));
     assert!(!excerpt.contains("x-api-key\":\"sk-ant-secret-value"));
 }
+
+#[test]
+fn bounded_body_excerpt_redacts_streaming_secrets_and_limits_size() {
+    let body = r#"{"error":{"message":"stream failed","api_key":"sk-stream-secret","raw_chunk":"abcdefghijklmnopqrstuvwxyz"}}"#;
+    let excerpt = bounded_body_excerpt(body, 48);
+
+    assert!(excerpt.len() <= 48);
+    assert!(!excerpt.contains("sk-stream-secret"));
+    assert!(!excerpt.contains("api_key"));
+}
+
+#[test]
+fn streaming_timeout_and_provider_error_statuses_remain_retryable() {
+    assert_eq!(
+        classify_provider_error(408, None, "stream timeout before first event"),
+        LlmFailureKind::Transient
+    );
+    assert_eq!(
+        classify_provider_error(503, None, "stream overloaded"),
+        LlmFailureKind::ProviderOverloaded
+    );
+}
