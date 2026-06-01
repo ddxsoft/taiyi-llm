@@ -343,6 +343,8 @@ enum AnthropicStreamEvent {
     },
     #[serde(rename = "message_stop")]
     MessageStop,
+    #[serde(rename = "error")]
+    Error { error: AnthropicStreamError },
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -359,6 +361,13 @@ struct AnthropicStreamMessageDelta {
 struct AnthropicStreamUsage {
     input_tokens: Option<u32>,
     output_tokens: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AnthropicStreamError {
+    #[serde(rename = "type")]
+    error_type: Option<String>,
+    message: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -635,6 +644,26 @@ fn parse_anthropic_stream_events(
                     finish_reason: pending_finish_reason.take(),
                 }));
             }
+            AnthropicStreamEvent::Error { error } => {
+                let body_excerpt = error.message.unwrap_or_else(|| {
+                    error
+                        .error_type
+                        .clone()
+                        .unwrap_or_else(|| "anthropic stream error".to_string())
+                });
+                events.push(Err(taiyi_llm_core::LlmError::provider(
+                    anthropic_stream_error_kind(error.error_type.as_deref()),
+                    Some(provider_id.to_string()),
+                    Some(model.to_string()),
+                    None,
+                    Some(crate::error_classification::bounded_body_excerpt(
+                        &body_excerpt,
+                        response_excerpt_chars,
+                    )),
+                    None,
+                )));
+                return events;
+            }
             _ => {}
         }
     }
@@ -662,6 +691,20 @@ fn anthropic_stream_usage(usage: AnthropicStreamUsage) -> taiyi_llm_core::LlmUsa
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
         total_tokens,
+    }
+}
+
+fn anthropic_stream_error_kind(error_type: Option<&str>) -> taiyi_llm_core::LlmFailureKind {
+    match error_type {
+        Some("authentication_error") | Some("permission_error") => {
+            taiyi_llm_core::LlmFailureKind::AuthRejected
+        }
+        Some("rate_limit_error") => taiyi_llm_core::LlmFailureKind::RateLimited {
+            retry_after_ms: None,
+        },
+        Some("invalid_request_error") => taiyi_llm_core::LlmFailureKind::NonRetryable,
+        Some("overloaded_error") | Some("api_error") => taiyi_llm_core::LlmFailureKind::Transient,
+        _ => taiyi_llm_core::LlmFailureKind::Transient,
     }
 }
 

@@ -263,3 +263,65 @@ async fn maps_anthropic_streaming_usage_updates() {
         finish_reason: Some(LlmFinishReason::Length),
     }));
 }
+
+#[tokio::test]
+async fn maps_anthropic_streaming_error_event_without_leaking_secret() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "event: error\n\
+             data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded sk-ant-test-secret\"}}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let err = collect_stream(&test_driver(&server, Some("sk-ant-test-secret")), empty_request())
+        .await
+        .unwrap_err();
+
+    let LlmError::Provider {
+        kind,
+        body_excerpt,
+        ..
+    } = &err
+    else {
+        panic!("expected provider error");
+    };
+
+    assert_eq!(*kind, LlmFailureKind::Transient);
+    assert!(!body_excerpt.as_ref().unwrap().contains("sk-ant-test-secret"));
+    assert!(!format!("{err:?}").contains("sk-ant-test-secret"));
+    assert!(!format!("{err}").contains("sk-ant-test-secret"));
+}
+
+#[tokio::test]
+async fn maps_anthropic_streaming_http_error_without_leaking_secret() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .set_body_string(r#"{"error":"rejected sk-ant-test-secret"}"#),
+        )
+        .mount(&server)
+        .await;
+
+    let err = collect_stream(&test_driver(&server, Some("sk-ant-test-secret")), empty_request())
+        .await
+        .unwrap_err();
+
+    let LlmError::Provider {
+        kind,
+        status,
+        body_excerpt,
+        ..
+    } = &err
+    else {
+        panic!("expected provider error");
+    };
+
+    assert_eq!(*kind, LlmFailureKind::AuthRejected);
+    assert_eq!(*status, Some(401));
+    assert!(!body_excerpt.as_ref().unwrap().contains("sk-ant-test-secret"));
+}
