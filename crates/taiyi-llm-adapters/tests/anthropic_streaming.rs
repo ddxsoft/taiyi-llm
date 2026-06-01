@@ -154,3 +154,62 @@ async fn maps_anthropic_text_deltas_and_stop_reason() {
         ]
     );
 }
+
+#[tokio::test]
+async fn maps_anthropic_tool_use_input_delta_and_end() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "event: message_start\n\
+             data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"stop_reason\":null,\"usage\":{\"input_tokens\":9,\"output_tokens\":0}}}\n\n\
+             event: content_block_start\n\
+             data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\",\"input\":{}}}\n\n\
+             event: content_block_delta\n\
+             data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\"}}\n\n\
+             event: content_block_delta\n\
+             data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"Cargo.toml\\\"}\"}}\n\n\
+             event: content_block_stop\n\
+             data: {\"type\":\"content_block_stop\",\"index\":1}\n\n\
+             event: message_delta\n\
+             data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n\
+             event: message_stop\n\
+             data: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let events = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::ToolCallStart {
+                id: "toolu_1".to_string(),
+                name: "read_file".to_string(),
+            },
+            LlmStreamEvent::ToolCallArgumentsDelta {
+                id: "toolu_1".to_string(),
+                delta: "{\"path\":".to_string(),
+            },
+            LlmStreamEvent::ToolCallArgumentsDelta {
+                id: "toolu_1".to_string(),
+                delta: "\"Cargo.toml\"}".to_string(),
+            },
+            LlmStreamEvent::ToolCallEnd {
+                id: "toolu_1".to_string(),
+            },
+            LlmStreamEvent::Usage(LlmUsage {
+                input_tokens: None,
+                output_tokens: Some(5),
+                total_tokens: None,
+            }),
+            LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::ToolCalls),
+            },
+        ]
+    );
+}

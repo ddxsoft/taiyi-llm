@@ -383,6 +383,12 @@ enum AnthropicStreamContentDelta {
     InputJsonDelta { partial_json: String },
 }
 
+#[derive(Debug, Default)]
+struct AnthropicStreamToolState {
+    ids_by_index: std::collections::BTreeMap<usize, String>,
+    open_ids_by_index: std::collections::BTreeMap<usize, String>,
+}
+
 impl AnthropicMessageResponse {
     fn into_llm_response(
         self,
@@ -559,6 +565,7 @@ fn parse_anthropic_stream_events(
     let mut saw_message_start = false;
     let mut saw_message_stop = false;
     let mut pending_finish_reason = None;
+    let mut tool_state = AnthropicStreamToolState::default();
 
     for data in anthropic_sse_data_records(response_text) {
         let event: AnthropicStreamEvent = match serde_json::from_str(&data) {
@@ -585,10 +592,34 @@ fn parse_anthropic_stream_events(
                 saw_message_start = true;
                 events.push(Ok(LlmStreamEvent::MessageStart));
             }
+            AnthropicStreamEvent::ContentBlockStart {
+                index,
+                content_block: AnthropicStreamContentBlock::ToolUse { id, name, .. },
+            } => {
+                tool_state.ids_by_index.insert(index, id.clone());
+                tool_state.open_ids_by_index.insert(index, id.clone());
+                events.push(Ok(LlmStreamEvent::ToolCallStart { id, name }));
+            }
             AnthropicStreamEvent::ContentBlockDelta {
                 delta: AnthropicStreamContentDelta::TextDelta { text },
                 ..
             } if !text.is_empty() => events.push(Ok(LlmStreamEvent::TextDelta(text))),
+            AnthropicStreamEvent::ContentBlockDelta {
+                index,
+                delta: AnthropicStreamContentDelta::InputJsonDelta { partial_json },
+            } if !partial_json.is_empty() => {
+                if let Some(id) = tool_state.ids_by_index.get(&index).cloned() {
+                    events.push(Ok(LlmStreamEvent::ToolCallArgumentsDelta {
+                        id,
+                        delta: partial_json,
+                    }));
+                }
+            }
+            AnthropicStreamEvent::ContentBlockStop { index } => {
+                if let Some(id) = tool_state.open_ids_by_index.remove(&index) {
+                    events.push(Ok(LlmStreamEvent::ToolCallEnd { id }));
+                }
+            }
             AnthropicStreamEvent::MessageDelta { delta, usage } => {
                 if let Some(usage) = usage {
                     events.push(Ok(LlmStreamEvent::Usage(anthropic_stream_usage(usage))));
