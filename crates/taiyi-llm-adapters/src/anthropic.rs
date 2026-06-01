@@ -1,4 +1,8 @@
-use std::time::Duration;
+use std::{pin::Pin, time::Duration};
+
+use futures_core::Stream;
+use futures_util::{stream, StreamExt};
+use taiyi_llm_core::{LlmError, LlmStreamEvent};
 
 #[derive(Debug, Clone)]
 pub struct AnthropicDriverConfig {
@@ -142,10 +146,30 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
             ),
         )
     }
+
+    fn stream(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let driver = self.clone();
+        Box::pin(stream::once(async move { driver.open_stream(req).await }).flatten())
+    }
 }
 
 impl AnthropicDriver {
     fn request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+        self.request_body_with_stream(req, false)
+    }
+
+    fn streaming_request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+        self.request_body_with_stream(req, true)
+    }
+
+    fn request_body_with_stream(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+        stream: bool,
+    ) -> serde_json::Value {
         let messages = req
             .messages
             .into_iter()
@@ -174,8 +198,98 @@ impl AnthropicDriver {
         if let Some(temperature) = req.temperature {
             object.insert("temperature".to_string(), serde_json::json!(temperature));
         }
+        if stream {
+            object.insert("stream".to_string(), serde_json::json!(true));
+        }
 
         body
+    }
+
+    async fn open_stream(
+        self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let url = format!("{}/v1/messages", self.config.base_url.trim_end_matches('/'));
+        let body = self.streaming_request_body(req);
+        let mut request = self
+            .client
+            .post(url)
+            .header("anthropic-version", &self.config.anthropic_version)
+            .json(&body);
+
+        if let Some(api_key) = &self.config.api_key {
+            request = request.header("x-api-key", api_key);
+        }
+
+        match request.send().await {
+            Ok(response) => self.stream_from_response(response).await,
+            Err(err) => Box::pin(stream::once(async move {
+                Err(taiyi_llm_core::LlmError::Provider {
+                    kind: taiyi_llm_core::LlmFailureKind::Transient,
+                    provider_id: Some(self.config.provider_id),
+                    model: Some(self.config.model),
+                    status: None,
+                    body_excerpt: None,
+                    retry_after_ms: None,
+                    source: Some(Box::new(err)),
+                })
+            })),
+        }
+    }
+
+    async fn stream_from_response(
+        self,
+        response: reqwest::Response,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let response_text = match response.text().await {
+            Ok(text) => text,
+            Err(err) => {
+                return Box::pin(stream::once(async move {
+                    Err(taiyi_llm_core::LlmError::Provider {
+                        kind: taiyi_llm_core::LlmFailureKind::Transient,
+                        provider_id: Some(self.config.provider_id),
+                        model: Some(self.config.model),
+                        status: Some(status.as_u16()),
+                        body_excerpt: None,
+                        retry_after_ms: None,
+                        source: Some(Box::new(err)),
+                    })
+                }));
+            }
+        };
+
+        if !status.is_success() {
+            let kind = crate::error_classification::classify_provider_error(
+                status.as_u16(),
+                retry_after.as_deref(),
+                &response_text,
+            );
+            let err = taiyi_llm_core::LlmError::provider(
+                kind.clone(),
+                Some(self.config.provider_id),
+                Some(self.config.model),
+                Some(status.as_u16()),
+                Some(crate::error_classification::bounded_body_excerpt(
+                    &response_text,
+                    self.config.response_excerpt_chars,
+                )),
+                retry_after_ms(&kind),
+            );
+            return Box::pin(stream::once(async move { Err(err) }));
+        }
+
+        Box::pin(stream::iter(parse_anthropic_stream_events(
+            &response_text,
+            &self.config.provider_id,
+            &self.config.model,
+            self.config.response_excerpt_chars,
+        )))
     }
 }
 
@@ -204,6 +318,18 @@ struct AnthropicUsage {
     input_tokens: Option<u32>,
     output_tokens: Option<u32>,
 }
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "type")]
+enum AnthropicStreamEvent {
+    #[serde(rename = "message_start")]
+    MessageStart { message: AnthropicStreamMessage },
+    #[serde(rename = "message_stop")]
+    MessageStop,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AnthropicStreamMessage {}
 
 impl AnthropicMessageResponse {
     fn into_llm_response(
@@ -369,6 +495,92 @@ fn anthropic_finish_reason(reason: String) -> taiyi_llm_core::LlmFinishReason {
         "tool_use" => taiyi_llm_core::LlmFinishReason::ToolCalls,
         _ => taiyi_llm_core::LlmFinishReason::Other(reason),
     }
+}
+
+fn parse_anthropic_stream_events(
+    response_text: &str,
+    provider_id: &str,
+    model: &str,
+    response_excerpt_chars: usize,
+) -> Vec<Result<LlmStreamEvent, LlmError>> {
+    let mut events = Vec::new();
+    let mut saw_message_start = false;
+    let mut saw_message_stop = false;
+
+    for data in anthropic_sse_data_records(response_text) {
+        let event: AnthropicStreamEvent = match serde_json::from_str(&data) {
+            Ok(event) => event,
+            Err(err) => {
+                events.push(Err(taiyi_llm_core::LlmError::Provider {
+                    kind: taiyi_llm_core::LlmFailureKind::SchemaMismatch,
+                    provider_id: Some(provider_id.to_string()),
+                    model: Some(model.to_string()),
+                    status: None,
+                    body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
+                        &data,
+                        response_excerpt_chars,
+                    )),
+                    retry_after_ms: None,
+                    source: Some(Box::new(err)),
+                }));
+                return events;
+            }
+        };
+
+        match event {
+            AnthropicStreamEvent::MessageStart { .. } => {
+                saw_message_start = true;
+                events.push(Ok(LlmStreamEvent::MessageStart));
+            }
+            AnthropicStreamEvent::MessageStop => {
+                saw_message_stop = true;
+                events.push(Ok(LlmStreamEvent::MessageEnd {
+                    finish_reason: None,
+                }));
+            }
+        }
+    }
+
+    if !saw_message_start || !saw_message_stop {
+        events.push(Err(taiyi_llm_core::LlmError::provider(
+            taiyi_llm_core::LlmFailureKind::Transient,
+            Some(provider_id.to_string()),
+            Some(model.to_string()),
+            None,
+            Some("anthropic stream ended before message_stop".to_string()),
+            None,
+        )));
+    }
+
+    events
+}
+
+fn anthropic_sse_data_records(response_text: &str) -> Vec<String> {
+    let mut records = Vec::new();
+    let mut current = Vec::new();
+
+    for line in response_text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if !current.is_empty() {
+                records.push(current.join("\n"));
+                current.clear();
+            }
+            continue;
+        }
+        if line.starts_with(':') || line.starts_with("event:") {
+            continue;
+        }
+        if let Some(data) = line.strip_prefix("data:") {
+            current.push(data.trim().to_string());
+        }
+    }
+
+    if !current.is_empty() {
+        records.push(current.join("\n"));
+    }
+
+    records
 }
 
 fn retry_after_ms(kind: &taiyi_llm_core::LlmFailureKind) -> Option<u64> {
