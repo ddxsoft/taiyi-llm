@@ -1,6 +1,6 @@
-# 宿主依赖与接入指南（taiyi-llm v0.2）
+# 宿主依赖与接入指南（taiyi-llm v0.2.x）
 
-> 日期：2026-05-31  
+> 日期：2026-06-01  
 > 状态：Implemented  
 > 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
 
@@ -45,6 +45,34 @@ taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag 
 taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
 taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
 ```
+
+### 2.1 v0.2.1 hardening tag
+
+`v0.2.1` 在 `v0.2.0` 迁移基线上补齐了：
+
+- OpenAI-compatible JSON mode、tool-call arguments、empty assistant content、usage、finish reason。
+- Anthropic tool use/tool result、stop reason、usage、schema mismatch。
+- `LlmFailureKind::SchemaMismatch`、`LlmFailureKind::QuotaExceeded`。
+- `LlmFallbackEvent.status`、`retry_after_ms`、`diagnostic_code`。
+- `LlmProviderConfig.defaults` 与 `LlmProviderRequestDefaults`。
+
+宿主准备升级到 `v0.2.1` 时，默认应提交：
+
+```toml
+taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+```
+
+宿主 bridge 如有 exhaustive match、严格 fixture projection 或事件字段白名单，必须同步处理：
+
+- `SchemaMismatch`
+- `QuotaExceeded`
+- fallback event `status`
+- fallback event `retry_after_ms`
+- fallback event `diagnostic_code`
+- provider config `defaults`
 
 bridge crate 的 `Cargo.toml`：
 
@@ -160,6 +188,8 @@ crates/zen-agent-llm-bridge/
 
 - `docs/architecture/v0.2/2026-06-01-taiyi-llm-v0.2-rollback-boundary.md`
 - `docs/architecture/v0.2/2026-06-01-taiyi-llm-v0.2-known-limitations.md`
+- `docs/architecture/v0.2.1/2026-06-01-taiyi-llm-v0.2.1-rollback-boundary.md`
+- `docs/architecture/v0.2.1/2026-06-01-taiyi-llm-v0.2.1-known-limitations.md`
 
 ## 7. CI 建议（宿主仓库）
 
@@ -181,6 +211,7 @@ cargo test -p zen-agent-llm-bridge -q # zen-agent
 ## 9. 相关文档
 
 - v0.2 设计：`docs/architecture/v0.2/2026-05-31-taiyi-llm-v0.2-design.md`
+- v0.2.1 设计：`docs/architecture/v0.2.1/2026-06-01-taiyi-llm-v0.2.1-design.md`
 - v0.2 Bridge 边界：`docs/architecture/v0.2/2026-05-31-taiyi-llm-v0.2-bridge-boundary-notes.md`
 - v0.1 Bridge 边界：`docs/architecture/v0.1/2026-05-31-taiyi-llm-v0.1-bridge-boundary-notes.md`
 - 依赖模板：`docs/operations/templates/host-workspace-dependencies.toml.example`

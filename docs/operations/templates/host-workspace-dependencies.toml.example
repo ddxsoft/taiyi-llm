@@ -8,6 +8,13 @@ taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag 
 taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
 # --- end taiyi-llm ---
 
+# --- begin taiyi-llm (v0.2.1 hardening example) ---
+# taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+# taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+# taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+# taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+# --- end taiyi-llm ---
+
 # bridge crate Cargo.toml 示例：
 # [dependencies]
 # taiyi-llm-core = { workspace = true }
