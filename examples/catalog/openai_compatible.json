@@ -1,0 +1,52 @@
+{
+  "providers": [
+    {
+      "provider_id": "openai",
+      "display_name": "OpenAI",
+      "provider_kind": "open_ai_compatible",
+      "source": {
+        "name": "taiyi-fixture",
+        "effective_date": "2026-06-02",
+        "url": null,
+        "metadata": {
+          "scope": "example"
+        }
+      },
+      "models": [
+        {
+          "provider_id": "openai",
+          "model_id": "gpt-4o-mini",
+          "display_name": "GPT-4o mini",
+          "context_window_tokens": 128000,
+          "max_output_tokens": 16384,
+          "input_modalities": ["text"],
+          "output_modalities": ["text"],
+          "capabilities": {
+            "supports_tools": true,
+            "supports_streaming": true,
+            "supports_json_mode": true,
+            "supports_vision": false,
+            "supports_image_input": false,
+            "supports_audio_input": false,
+            "supports_file_input": false,
+            "supports_system_prompt": true
+          },
+          "source": {
+            "name": "taiyi-fixture",
+            "effective_date": "2026-06-02",
+            "url": null,
+            "metadata": {
+              "scope": "example"
+            }
+          },
+          "metadata": {
+            "family": "gpt-4o"
+          }
+        }
+      ],
+      "metadata": {
+        "adapter": "open_ai_compatible"
+      }
+    }
+  ]
+}
