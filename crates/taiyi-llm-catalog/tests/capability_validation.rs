@@ -266,3 +266,43 @@ fn returns_all_provider_neutral_unsupported_reasons() {
             ]
     ));
 }
+
+#[test]
+fn catalog_validates_capabilities_by_provider_and_model_id() {
+    let catalog = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+
+    let validation = catalog
+        .validate_model_capabilities(
+            "openai",
+            "gpt-4o-mini",
+            &CapabilityRequirement {
+                needs_streaming: true,
+                required_input_modalities: vec![taiyi_llm_catalog::ModelModality::Text],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(validation, CapabilityValidation::Supported);
+}
+
+#[test]
+fn catalog_capability_validation_preserves_unknown_model_error() {
+    let catalog = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+
+    let error = catalog
+        .validate_model_capabilities("openai", "missing", &CapabilityRequirement::default())
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        taiyi_llm_catalog::CatalogError::UnknownModelId { ref provider_id, ref model_id }
+            if provider_id == "openai" && model_id == "missing"
+    ));
+}
