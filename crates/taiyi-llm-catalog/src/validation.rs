@@ -43,6 +43,26 @@ pub fn validate_model_catalog(catalog: &ModelCatalog) -> Result<(), CatalogError
             if let Some(source) = &model.source {
                 validate_metadata(&source.metadata)?;
             }
+            if let Some(cost) = &model.cost {
+                validate_required("cost.effective_date", &cost.effective_date)?;
+                if let Some(source) = &cost.source {
+                    validate_metadata(&source.metadata)?;
+                }
+                validate_token_price("cost.input_token_price", cost.input_token_price.as_ref())?;
+                validate_token_price("cost.output_token_price", cost.output_token_price.as_ref())?;
+                if let (Some(input), Some(output)) =
+                    (&cost.input_token_price, &cost.output_token_price)
+                {
+                    if input.currency != output.currency {
+                        return Err(CatalogError::MixedCostCurrency {
+                            provider_id: provider.provider_id.clone(),
+                            model_id: model.model_id.clone(),
+                            input_currency: input.currency.clone(),
+                            output_currency: output.currency.clone(),
+                        });
+                    }
+                }
+            }
 
             if model.provider_id != provider.provider_id {
                 return Err(CatalogError::ModelProviderMismatch {
@@ -80,6 +100,25 @@ fn validate_metadata(metadata: &BTreeMap<String, String>) -> Result<(), CatalogE
         if FORBIDDEN_METADATA_KEYS.contains(&normalized.as_str()) {
             return Err(CatalogError::ForbiddenMetadataKey { key: key.clone() });
         }
+    }
+    Ok(())
+}
+
+fn validate_token_price(
+    field_prefix: &'static str,
+    price: Option<&crate::TokenPrice>,
+) -> Result<(), CatalogError> {
+    if let Some(price) = price {
+        if price.amount_microunits == 0 {
+            return Err(CatalogError::InvalidCostMetadata {
+                field: match field_prefix {
+                    "cost.input_token_price" => "cost.input_token_price.amount_microunits",
+                    "cost.output_token_price" => "cost.output_token_price.amount_microunits",
+                    _ => "cost.token_price.amount_microunits",
+                },
+            });
+        }
+        validate_required("cost.token_price.currency", &price.currency)?;
     }
     Ok(())
 }

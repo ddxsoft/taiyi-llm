@@ -27,6 +27,15 @@ pub enum CatalogError {
     ForbiddenMetadataKey { key: String },
     #[error("invalid catalog metadata key: {key}")]
     InvalidMetadataKey { key: String },
+    #[error("invalid cost metadata field: {field}")]
+    InvalidCostMetadata { field: &'static str },
+    #[error("mixed cost currency for provider {provider_id} model {model_id}: {input_currency} vs {output_currency}")]
+    MixedCostCurrency {
+        provider_id: String,
+        model_id: String,
+        input_currency: String,
+        output_currency: String,
+    },
     #[error("unknown provider id: {provider_id}")]
     UnknownProviderId { provider_id: String },
     #[error("unknown model id for provider {provider_id}: {model_id}")]

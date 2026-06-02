@@ -1,6 +1,6 @@
 use taiyi_llm_catalog::{
-    validate_model_catalog, CatalogError, ModelCatalog, ModelCatalogEntry, ProviderCatalogEntry,
-    ProviderKind,
+    validate_model_catalog, CatalogError, ModelCatalog, ModelCatalogEntry, ModelCost,
+    ProviderCatalogEntry, ProviderKind, TokenPrice, TokenPriceUnit,
 };
 
 fn provider(provider_id: &str, model_id: &str) -> ProviderCatalogEntry {
@@ -23,6 +23,14 @@ fn provider(provider_id: &str, model_id: &str) -> ProviderCatalogEntry {
             metadata: Default::default(),
         }],
         metadata: Default::default(),
+    }
+}
+
+fn usd_price(amount_microunits: u64) -> TokenPrice {
+    TokenPrice {
+        amount_microunits,
+        currency: "USD".to_string(),
+        unit: TokenPriceUnit::PerMillionTokens,
     }
 }
 
@@ -138,4 +146,69 @@ fn rejects_empty_metadata_key() {
     let error = validate_model_catalog(&catalog).unwrap_err();
 
     assert!(matches!(error, CatalogError::InvalidMetadataKey { .. }));
+}
+
+#[test]
+fn rejects_cost_with_missing_effective_date() {
+    let mut entry = provider("static", "model");
+    entry.models[0].cost = Some(ModelCost {
+        input_token_price: Some(usd_price(100)),
+        output_token_price: Some(usd_price(200)),
+        effective_date: " ".to_string(),
+        source: None,
+    });
+    let catalog = ModelCatalog {
+        providers: vec![entry],
+    };
+
+    let error = validate_model_catalog(&catalog).unwrap_err();
+
+    assert!(matches!(
+        error,
+        CatalogError::MissingRequiredField { ref field } if *field == "cost.effective_date"
+    ));
+}
+
+#[test]
+fn rejects_zero_token_price() {
+    let mut entry = provider("static", "model");
+    entry.models[0].cost = Some(ModelCost {
+        input_token_price: Some(usd_price(0)),
+        output_token_price: Some(usd_price(200)),
+        effective_date: "2026-06-02".to_string(),
+        source: None,
+    });
+    let catalog = ModelCatalog {
+        providers: vec![entry],
+    };
+
+    let error = validate_model_catalog(&catalog).unwrap_err();
+
+    assert!(matches!(
+        error,
+        CatalogError::InvalidCostMetadata { ref field }
+            if *field == "cost.input_token_price.amount_microunits"
+    ));
+}
+
+#[test]
+fn rejects_mixed_cost_currency() {
+    let mut entry = provider("static", "model");
+    entry.models[0].cost = Some(ModelCost {
+        input_token_price: Some(usd_price(100)),
+        output_token_price: Some(TokenPrice {
+            amount_microunits: 200,
+            currency: "CNY".to_string(),
+            unit: TokenPriceUnit::PerMillionTokens,
+        }),
+        effective_date: "2026-06-02".to_string(),
+        source: None,
+    });
+    let catalog = ModelCatalog {
+        providers: vec![entry],
+    };
+
+    let error = validate_model_catalog(&catalog).unwrap_err();
+
+    assert!(matches!(error, CatalogError::MixedCostCurrency { .. }));
 }
