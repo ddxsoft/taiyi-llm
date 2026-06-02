@@ -17,18 +17,24 @@ pub struct RouteSelectionCandidate {
     pub estimated_cost: Option<CostEstimate>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct RouteSelection {
     pub supported: Vec<RouteSelectionCandidate>,
     pub rejected: Vec<RouteSelectionRejectedRoute>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct RouteSelectionRejectedRoute {
     pub route_id: String,
     pub provider_id: String,
     pub model: String,
-    pub reason: crate::CapabilityValidation,
+    pub reason: RouteSelectionRejectionReason,
+}
+
+#[derive(Debug)]
+pub enum RouteSelectionRejectionReason {
+    Catalog(crate::CatalogError),
+    UnsupportedCapabilities(crate::CapabilityValidation),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -45,11 +51,22 @@ pub fn select_catalog_routes(
     let mut rejected = Vec::new();
 
     for route in request.routes {
-        let validation = catalog.validate_model_capabilities(
+        let validation = match catalog.validate_model_capabilities(
             &route.provider_id,
             &route.model,
             &request.requirement,
-        )?;
+        ) {
+            Ok(validation) => validation,
+            Err(error) => {
+                rejected.push(RouteSelectionRejectedRoute {
+                    route_id: route.route_id,
+                    provider_id: route.provider_id,
+                    model: route.model,
+                    reason: RouteSelectionRejectionReason::Catalog(error),
+                });
+                continue;
+            }
+        };
 
         match validation {
             crate::CapabilityValidation::Supported => supported.push(RouteSelectionCandidate {
@@ -61,7 +78,7 @@ pub fn select_catalog_routes(
                     route_id: route.route_id,
                     provider_id: route.provider_id,
                     model: route.model,
-                    reason: unsupported,
+                    reason: RouteSelectionRejectionReason::UnsupportedCapabilities(unsupported),
                 });
             }
         }

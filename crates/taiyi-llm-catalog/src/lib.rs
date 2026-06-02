@@ -24,7 +24,7 @@ pub use model::{ModelCapabilities, ModelCatalogEntry, ModelModality};
 pub use provider::{ModelCatalog, ProviderCatalogEntry, ProviderKind};
 pub use route_selection::{
     select_catalog_routes, RouteSelection, RouteSelectionCandidate, RouteSelectionError,
-    RouteSelectionRejectedRoute, RouteSelectionRequest,
+    RouteSelectionRejectedRoute, RouteSelectionRejectionReason, RouteSelectionRequest,
 };
 pub use source::CatalogSource;
 pub use validation::validate_model_catalog;

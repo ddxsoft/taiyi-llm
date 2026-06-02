@@ -24,6 +24,39 @@ fn route_selection_api_types_are_public() {
 }
 
 #[test]
+fn records_unknown_model_as_rejected_route_without_stopping_selection() {
+    let catalog = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+    let request = RouteSelectionRequest {
+        routes: vec![
+            LlmRoute::new("missing", "openai", "missing-model"),
+            LlmRoute::new("primary", "openai", "gpt-4o-mini"),
+        ],
+        requirement: CapabilityRequirement::default(),
+        usage: None,
+        order_by_estimated_cost: false,
+    };
+
+    let selection = select_catalog_routes(&catalog, request).unwrap();
+
+    assert_eq!(selection.supported.len(), 1);
+    assert_eq!(selection.supported[0].route.route_id, "primary");
+    assert!(matches!(
+        selection.rejected.as_slice(),
+        [RouteSelectionRejectedRoute {
+            route_id,
+            provider_id,
+            model,
+            reason: taiyi_llm_catalog::RouteSelectionRejectionReason::Catalog(
+                taiyi_llm_catalog::CatalogError::UnknownModelId { .. }
+            ),
+        }] if route_id == "missing" && provider_id == "openai" && model == "missing-model"
+    ));
+}
+
+#[test]
 fn filters_routes_that_do_not_support_required_capabilities() {
     let catalog = parse_model_catalog_json(include_str!(
         "../../../examples/catalog/ollama_static.json"
@@ -48,7 +81,9 @@ fn filters_routes_that_do_not_support_required_capabilities() {
             route_id,
             provider_id,
             model,
-            reason: CapabilityValidation::Unsupported { ref reasons },
+            reason: taiyi_llm_catalog::RouteSelectionRejectionReason::UnsupportedCapabilities(
+                CapabilityValidation::Unsupported { ref reasons },
+            ),
         }] if route_id == "local"
             && provider_id == "ollama"
             && model == "llama3.1"
