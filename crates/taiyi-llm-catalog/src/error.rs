@@ -23,4 +23,8 @@ pub enum CatalogError {
         model_provider_id: String,
         model_id: String,
     },
+    #[error("forbidden catalog metadata key: {key}")]
+    ForbiddenMetadataKey { key: String },
+    #[error("invalid catalog metadata key: {key}")]
+    InvalidMetadataKey { key: String },
 }
