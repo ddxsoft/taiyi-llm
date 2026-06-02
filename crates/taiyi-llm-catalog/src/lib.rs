@@ -1,3 +1,15 @@
-//! Placeholder crate for the v0.1 workspace boundary.
-//!
-//! Real implementation is introduced by later v0.1 milestones.
+//! Provider-neutral model catalog contracts for the Taiyi shared LLM provider layer.
+
+pub mod error;
+pub mod loader;
+pub mod model;
+pub mod provider;
+pub mod source;
+pub mod validation;
+
+pub use error::CatalogError;
+pub use loader::{load_model_catalog_json_file, parse_model_catalog_json};
+pub use model::{ModelCapabilities, ModelCatalogEntry, ModelModality};
+pub use provider::{ModelCatalog, ProviderCatalogEntry, ProviderKind};
+pub use source::CatalogSource;
+pub use validation::validate_model_catalog;
