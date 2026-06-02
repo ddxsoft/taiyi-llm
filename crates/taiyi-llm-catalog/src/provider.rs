@@ -30,3 +30,33 @@ pub struct ModelCatalog {
     #[serde(default)]
     pub providers: Vec<ProviderCatalogEntry>,
 }
+
+impl ModelCatalog {
+    pub fn provider(
+        &self,
+        provider_id: &str,
+    ) -> Result<&ProviderCatalogEntry, crate::CatalogError> {
+        self.providers
+            .iter()
+            .find(|provider| provider.provider_id == provider_id)
+            .ok_or_else(|| crate::CatalogError::UnknownProviderId {
+                provider_id: provider_id.to_string(),
+            })
+    }
+
+    pub fn model(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<&crate::ModelCatalogEntry, crate::CatalogError> {
+        let provider = self.provider(provider_id)?;
+        provider
+            .models
+            .iter()
+            .find(|model| model.model_id == model_id)
+            .ok_or_else(|| crate::CatalogError::UnknownModelId {
+                provider_id: provider_id.to_string(),
+                model_id: model_id.to_string(),
+            })
+    }
+}
