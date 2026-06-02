@@ -17,6 +17,6 @@
     "profile_store",
     "model_runner",
     "persistence",
-    "accounting"
+    "usage_records"
   ]
 }
