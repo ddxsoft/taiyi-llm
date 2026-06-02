@@ -232,3 +232,37 @@ fn fixture_flags_expose_vision_image_audio_and_file_capabilities() {
     assert!(!openai.capabilities.supports_audio_input);
     assert!(!ollama.capabilities.supports_file_input);
 }
+
+#[test]
+fn returns_all_provider_neutral_unsupported_reasons() {
+    let model = ollama_model();
+
+    let validation = validate_model_capabilities(
+        &model,
+        &CapabilityRequirement {
+            needs_tools: true,
+            estimated_context_tokens: Some(128_001),
+            required_input_modalities: vec![taiyi_llm_catalog::ModelModality::Image],
+            required_output_modalities: vec![taiyi_llm_catalog::ModelModality::Image],
+            ..Default::default()
+        },
+    );
+
+    assert!(matches!(
+        validation,
+        CapabilityValidation::Unsupported { ref reasons }
+            if reasons == &vec![
+                UnsupportedCapabilityReason::ToolsUnsupported,
+                UnsupportedCapabilityReason::ContextWindowExceeded {
+                    requested_tokens: 128_001,
+                    context_window_tokens: 128_000,
+                },
+                UnsupportedCapabilityReason::InputModalityUnsupported {
+                    modality: taiyi_llm_catalog::ModelModality::Image,
+                },
+                UnsupportedCapabilityReason::OutputModalityUnsupported {
+                    modality: taiyi_llm_catalog::ModelModality::Image,
+                },
+            ]
+    ));
+}
