@@ -1,0 +1,22 @@
+{
+  "host": "agentos",
+  "profile_id": "default",
+  "routes": [
+    {
+      "route_id": "agentos-openai-primary",
+      "provider_id": "openai",
+      "model_id": "gpt-4o-mini",
+      "required_capabilities": {
+        "tools": true,
+        "streaming": true,
+        "json_mode": true
+      }
+    }
+  ],
+  "host_owned_fields": [
+    "profile_store",
+    "model_runner",
+    "persistence",
+    "accounting"
+  ]
+}

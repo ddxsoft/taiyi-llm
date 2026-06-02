@@ -1,0 +1,23 @@
+{
+  "host": "zen-agent",
+  "profile_id": "chat-default",
+  "routes": [
+    {
+      "route_id": "zen-anthropic-primary",
+      "provider_id": "anthropic",
+      "model_id": "claude-3-5-sonnet-latest",
+      "required_capabilities": {
+        "tools": true,
+        "streaming": true,
+        "json_mode": false
+      }
+    }
+  ],
+  "host_owned_fields": [
+    "provider_profile",
+    "chat_model_port",
+    "trust",
+    "readiness",
+    "tui"
+  ]
+}
