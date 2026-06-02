@@ -1,0 +1,52 @@
+{
+  "providers": [
+    {
+      "provider_id": "ollama",
+      "display_name": "Ollama",
+      "provider_kind": "ollama",
+      "source": {
+        "name": "taiyi-fixture",
+        "effective_date": "2026-06-02",
+        "url": null,
+        "metadata": {
+          "scope": "example"
+        }
+      },
+      "models": [
+        {
+          "provider_id": "ollama",
+          "model_id": "llama3.1",
+          "display_name": "Llama 3.1",
+          "context_window_tokens": 128000,
+          "max_output_tokens": 8192,
+          "input_modalities": ["text"],
+          "output_modalities": ["text"],
+          "capabilities": {
+            "supports_tools": false,
+            "supports_streaming": true,
+            "supports_json_mode": true,
+            "supports_vision": false,
+            "supports_image_input": false,
+            "supports_audio_input": false,
+            "supports_file_input": false,
+            "supports_system_prompt": true
+          },
+          "source": {
+            "name": "taiyi-fixture",
+            "effective_date": "2026-06-02",
+            "url": null,
+            "metadata": {
+              "scope": "example"
+            }
+          },
+          "metadata": {
+            "family": "llama"
+          }
+        }
+      ],
+      "metadata": {
+        "adapter": "ollama_static"
+      }
+    }
+  ]
+}

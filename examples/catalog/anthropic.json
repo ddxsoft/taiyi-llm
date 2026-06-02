@@ -1,0 +1,52 @@
+{
+  "providers": [
+    {
+      "provider_id": "anthropic",
+      "display_name": "Anthropic",
+      "provider_kind": "anthropic",
+      "source": {
+        "name": "taiyi-fixture",
+        "effective_date": "2026-06-02",
+        "url": null,
+        "metadata": {
+          "scope": "example"
+        }
+      },
+      "models": [
+        {
+          "provider_id": "anthropic",
+          "model_id": "claude-3-5-sonnet-latest",
+          "display_name": "Claude 3.5 Sonnet",
+          "context_window_tokens": 200000,
+          "max_output_tokens": 8192,
+          "input_modalities": ["text", "image"],
+          "output_modalities": ["text"],
+          "capabilities": {
+            "supports_tools": true,
+            "supports_streaming": true,
+            "supports_json_mode": false,
+            "supports_vision": true,
+            "supports_image_input": true,
+            "supports_audio_input": false,
+            "supports_file_input": false,
+            "supports_system_prompt": true
+          },
+          "source": {
+            "name": "taiyi-fixture",
+            "effective_date": "2026-06-02",
+            "url": null,
+            "metadata": {
+              "scope": "example"
+            }
+          },
+          "metadata": {
+            "family": "claude-3-5"
+          }
+        }
+      ],
+      "metadata": {
+        "adapter": "anthropic"
+      }
+    }
+  ]
+}
