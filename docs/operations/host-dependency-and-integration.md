@@ -120,6 +120,32 @@ taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = 
 - model catalog or cost metadata.
 - host TUI or profile semantics in the shared repo.
 
+### 2.3 v0.4 catalog/cost release tag
+
+When `v0.4.0` tag is created, host release-mode dependencies should include `taiyi-llm-catalog` in addition to the existing runtime crates:
+
+```toml
+taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-catalog = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+```
+
+`v0.4` release closure covers:
+
+- Provider/model catalog schema and fixture loading.
+- Capability validation.
+- Cost metadata and single-request cost estimation.
+- Deterministic route selection over caller-provided routes.
+
+`v0.4` does not claim:
+
+- Marketplace, live ranking, policy routing, budgeting, quota governance, or provider account switching.
+- Remote credential vault, OAuth, auth gateway, or secret storage.
+- Host profile/store/UI/trust/readiness/TUI/persistence ownership.
+- Ollama runtime discovery, model pull, or local service state management.
+
 ## 3. 本机 path 覆盖（不提交）
 
 推荐目录布局：
@@ -221,6 +247,12 @@ crates/zen-agent-llm-bridge/
 - `zen-agent-llm-bridge` 的 streaming tests 在 `v0.3.0` tag 模式下重跑。
 - AgentOS 仍以 `complete()` 路径通过 bridge/provider tests。
 
+对于 `v0.4`，额外检查：
+
+- 宿主依赖从 `v0.4.0` git tag 引入 `taiyi-llm-catalog`，不提交长期 path dependency 作为发布模式。
+- 宿主仅投影 catalog provider/model id、capability requirement 和 usage；profile/store/UI/trust/readiness/persistence 仍保持宿主自有。
+- 如宿主接入 catalog/cost/route helper，需在 tagged dependency 模式下重跑 bridge 集成测试。
+
 ### 回滚
 
 1. 将 `tag` 改回上一已知良好版本（例如 `v0.1.x` 或 `v0.2.0`）。
@@ -233,6 +265,8 @@ crates/zen-agent-llm-bridge/
 - `docs/architecture/v0.2/2026-06-01-taiyi-llm-v0.2-known-limitations.md`
 - `docs/architecture/v0.2.1/2026-06-01-taiyi-llm-v0.2.1-rollback-boundary.md`
 - `docs/architecture/v0.2.1/2026-06-01-taiyi-llm-v0.2.1-known-limitations.md`
+- `docs/architecture/v0.4/2026-06-02-taiyi-llm-v0.4-rollback-boundary.md`
+- `docs/architecture/v0.4/2026-06-02-taiyi-llm-v0.4-known-limitations.md`
 
 ## 7. CI 建议（宿主仓库）
 

@@ -22,9 +22,18 @@ taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = 
 # taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
 # --- end taiyi-llm ---
 
+# --- begin taiyi-llm (v0.4.0 catalog release example) ---
+# taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-catalog = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+# --- end taiyi-llm ---
+
 # bridge crate Cargo.toml 示例：
 # [dependencies]
 # taiyi-llm-core = { workspace = true }
 # taiyi-llm-adapters = { workspace = true }
 # taiyi-llm-reliable = { workspace = true }
 # taiyi-llm-config = { workspace = true }
+# taiyi-llm-catalog = { workspace = true }  # required for v0.4+ catalog/cost integration
