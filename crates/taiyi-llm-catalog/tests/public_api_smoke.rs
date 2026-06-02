@@ -31,6 +31,7 @@ fn catalog_public_api_is_importable() {
             supports_file_input: false,
             supports_system_prompt: true,
         },
+        cost: None,
         source: Some(source.clone()),
         metadata: Default::default(),
     };

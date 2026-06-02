@@ -46,6 +46,8 @@ pub struct ModelCatalogEntry {
     pub output_modalities: Vec<ModelModality>,
     #[serde(default)]
     pub capabilities: ModelCapabilities,
+    #[serde(default)]
+    pub cost: Option<crate::ModelCost>,
     pub source: Option<CatalogSource>,
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,

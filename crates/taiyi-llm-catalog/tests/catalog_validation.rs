@@ -18,6 +18,7 @@ fn provider(provider_id: &str, model_id: &str) -> ProviderCatalogEntry {
             input_modalities: Default::default(),
             output_modalities: Default::default(),
             capabilities: Default::default(),
+            cost: None,
             source: None,
             metadata: Default::default(),
         }],
