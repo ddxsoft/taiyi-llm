@@ -137,3 +137,32 @@ fn orders_supported_routes_by_estimated_total_cost_when_requested() {
             .unwrap()
             .total_cost_microunits);
 }
+
+#[test]
+fn keeps_supported_route_without_price_metadata_when_cost_ordering_is_enabled() {
+    let catalog = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/ollama_static.json"
+    ))
+    .unwrap();
+    let request = RouteSelectionRequest {
+        routes: vec![LlmRoute::new("local", "ollama", "llama3.1")],
+        requirement: CapabilityRequirement {
+            needs_streaming: true,
+            needs_json_mode: true,
+            ..Default::default()
+        },
+        usage: Some(taiyi_llm_core::LlmUsage {
+            input_tokens: Some(1000),
+            output_tokens: Some(1000),
+            total_tokens: Some(2000),
+        }),
+        order_by_estimated_cost: true,
+    };
+
+    let selection = select_catalog_routes(&catalog, request).unwrap();
+
+    assert_eq!(selection.supported.len(), 1);
+    assert_eq!(selection.supported[0].route.route_id, "local");
+    assert!(selection.supported[0].estimated_cost.is_none());
+    assert!(selection.rejected.is_empty());
+}
