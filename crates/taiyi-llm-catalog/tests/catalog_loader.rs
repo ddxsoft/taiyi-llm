@@ -45,6 +45,24 @@ fn parses_ollama_static_fixture() {
 }
 
 #[test]
+fn fixture_models_include_bounded_cost_metadata() {
+    let catalog = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+    let model = catalog.model("openai", "gpt-4o-mini").unwrap();
+    let cost = model.cost.as_ref().unwrap();
+
+    assert_eq!(cost.effective_date, "2026-06-02");
+    assert_eq!(cost.input_token_price.as_ref().unwrap().currency, "USD");
+    assert_eq!(
+        cost.input_token_price.as_ref().unwrap().unit,
+        taiyi_llm_catalog::TokenPriceUnit::PerMillionTokens
+    );
+    assert!(cost.source.as_ref().unwrap().metadata.contains_key("scope"));
+}
+
+#[test]
 fn rejects_unknown_provider_kind() {
     let input = r#"
 {

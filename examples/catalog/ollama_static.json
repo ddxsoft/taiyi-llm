@@ -31,6 +31,7 @@
             "supports_file_input": false,
             "supports_system_prompt": true
           },
+          "cost": null,
           "source": {
             "name": "taiyi-fixture",
             "effective_date": "2026-06-02",

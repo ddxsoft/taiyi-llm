@@ -69,4 +69,18 @@ impl ModelCatalog {
         let model = self.model(provider_id, model_id)?;
         Ok(crate::validate_model_capabilities(model, requirement))
     }
+
+    pub fn estimate_model_cost(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        usage: Option<&taiyi_llm_core::LlmUsage>,
+    ) -> Result<crate::CostEstimate, crate::CatalogCostEstimationError> {
+        let model = self.model(provider_id, model_id)?;
+        let cost = model
+            .cost
+            .as_ref()
+            .ok_or(crate::CostEstimationError::MissingPriceMetadata { field: "cost" })?;
+        Ok(crate::estimate_model_cost(cost, usage)?)
+    }
 }

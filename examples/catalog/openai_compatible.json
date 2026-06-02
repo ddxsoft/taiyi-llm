@@ -31,6 +31,27 @@
             "supports_file_input": false,
             "supports_system_prompt": true
           },
+          "cost": {
+            "input_token_price": {
+              "amount_microunits": 150,
+              "currency": "USD",
+              "unit": "per_million_tokens"
+            },
+            "output_token_price": {
+              "amount_microunits": 600,
+              "currency": "USD",
+              "unit": "per_million_tokens"
+            },
+            "effective_date": "2026-06-02",
+            "source": {
+              "name": "taiyi-fixture",
+              "effective_date": "2026-06-02",
+              "url": null,
+              "metadata": {
+                "scope": "example"
+              }
+            }
+          },
           "source": {
             "name": "taiyi-fixture",
             "effective_date": "2026-06-02",

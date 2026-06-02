@@ -13,7 +13,10 @@ pub use capability::{
     validate_model_capabilities, CapabilityRequirement, CapabilityValidation,
     UnsupportedCapabilityReason,
 };
-pub use cost::{CostEstimate, CostEstimationError, ModelCost, TokenPrice, TokenPriceUnit};
+pub use cost::{
+    estimate_model_cost, CatalogCostEstimationError, CostEstimate, CostEstimationError, ModelCost,
+    TokenPrice, TokenPriceUnit,
+};
 pub use error::CatalogError;
 pub use loader::{load_model_catalog_json_file, parse_model_catalog_json};
 pub use model::{ModelCapabilities, ModelCatalogEntry, ModelModality};
