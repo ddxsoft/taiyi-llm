@@ -84,3 +84,62 @@ fn rejects_required_json_mode_when_model_does_not_support_json_mode() {
             if reasons == &vec![UnsupportedCapabilityReason::JsonModeUnsupported]
     ));
 }
+
+#[test]
+fn accepts_context_tokens_inside_model_window() {
+    let model = openai_model();
+
+    let validation = validate_model_capabilities(
+        &model,
+        &CapabilityRequirement {
+            estimated_context_tokens: Some(128_000),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(validation, CapabilityValidation::Supported);
+}
+
+#[test]
+fn rejects_context_tokens_above_model_window() {
+    let model = openai_model();
+
+    let validation = validate_model_capabilities(
+        &model,
+        &CapabilityRequirement {
+            estimated_context_tokens: Some(128_001),
+            ..Default::default()
+        },
+    );
+
+    assert!(matches!(
+        validation,
+        CapabilityValidation::Unsupported { ref reasons }
+            if reasons == &vec![UnsupportedCapabilityReason::ContextWindowExceeded {
+                requested_tokens: 128_001,
+                context_window_tokens: 128_000,
+            }]
+    ));
+}
+
+#[test]
+fn rejects_estimated_context_when_model_window_is_unknown() {
+    let mut model = openai_model();
+    model.context_window_tokens = None;
+
+    let validation = validate_model_capabilities(
+        &model,
+        &CapabilityRequirement {
+            estimated_context_tokens: Some(1000),
+            ..Default::default()
+        },
+    );
+
+    assert!(matches!(
+        validation,
+        CapabilityValidation::Unsupported { ref reasons }
+            if reasons == &vec![UnsupportedCapabilityReason::ContextWindowUnknown {
+                requested_tokens: 1000,
+            }]
+    ));
+}
