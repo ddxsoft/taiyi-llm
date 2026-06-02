@@ -8,4 +8,19 @@ pub enum CatalogError {
         #[source]
         source: std::io::Error,
     },
+    #[error("duplicate provider id: {provider_id}")]
+    DuplicateProviderId { provider_id: String },
+    #[error("duplicate model id for provider {provider_id}: {model_id}")]
+    DuplicateModelId {
+        provider_id: String,
+        model_id: String,
+    },
+    #[error("missing required catalog field: {field}")]
+    MissingRequiredField { field: &'static str },
+    #[error("provider {provider_id} has model {model_id} with mismatched provider id {model_provider_id}")]
+    ModelProviderMismatch {
+        provider_id: String,
+        model_provider_id: String,
+        model_id: String,
+    },
 }
