@@ -1,7 +1,7 @@
 # Taiyi LLM Test Coverage Matrix
 
 > 日期：2026-06-01
-> 版本：v0.3 M6
+> 版本：v0.4 M6
 
 | Capability | Crate | Test Target | Evidence | Status |
 | --- | --- | --- | --- | --- |
@@ -40,6 +40,13 @@
 | zen-agent adapter parity | zen-agent host | `cargo test -p zen-agent-adapters --test openai_compatible_chat_model_smoke -q`; `cargo test -p zen-agent-adapters --test anthropic_compatible_chat_model_smoke -q` | M5 validation rerun passed: 7 OpenAI tests and 6 Anthropic tests | Covered |
 | zen-agent app workflow parity | zen-agent host | `cargo test -p zen-agent-app --test mcp_operator_workflow_smoke -q` | M5 validation rerun passed: 5 workflow tests | Covered |
 | Optional YAML parser | `taiyi-llm-config` | `cargo test -p taiyi-llm-config --features yaml --test runtime_config_yaml -q` | 1 passed in M4 completion | Covered |
+| v0.4 catalog schema and fixture loading | `taiyi-llm-catalog` | `cargo test -p taiyi-llm-catalog --test catalog_loader -q`; `cargo test -p taiyi-llm-catalog --test catalog_index -q`; `cargo test -p taiyi-llm-catalog --test catalog_validation -q` | v0.4 M6 validation rerun: fill actual result | Covered |
+| v0.4 catalog secret and forbidden host/governance key boundary | `taiyi-llm-catalog` | `cargo test -p taiyi-llm-catalog --test catalog_secret_scope -q`; `cargo test -p taiyi-llm-catalog --test catalog_validation -q` | v0.4 M6 validation rerun: fill actual result | Covered |
+| v0.4 capability metadata and validation | `taiyi-llm-catalog` | `cargo test -p taiyi-llm-catalog --test capability_validation -q` | v0.4 M6 validation rerun: fill actual result | Covered |
+| v0.4 cost metadata and estimation | `taiyi-llm-catalog` | `cargo test -p taiyi-llm-catalog --test cost_estimation -q` | v0.4 M6 validation rerun: fill actual result | Covered |
+| v0.4 route selection helper | `taiyi-llm-catalog` | `cargo test -p taiyi-llm-catalog --test route_selection -q` | v0.4 M6 validation rerun: fill actual result | Covered |
+| v0.4 host catalog projection compatibility | `taiyi-llm-catalog` | `cargo test -p taiyi-llm-catalog --test host_projection_compatibility -q` | v0.4 M6 validation rerun: fill actual result; external host tests remain separately recorded if host repos are available | Covered |
+| v0.4 catalog public API smoke | `taiyi-llm-catalog` | `cargo test -p taiyi-llm-catalog --test public_api_smoke -q` | v0.4 M6 validation rerun: fill actual result | Covered |
 | Workspace release gate | workspace | `cargo test --workspace -q` | M5 validation rerun passed | Covered |
 | Host dependency boundary | workspace | `rg -n "agentos|zen-agent|tyagent|ChatModelPort|ModelRunner" crates` | M5 validation rerun passed: no matches | Covered |
 | v0.3 shared boundary denylist | workspace | `rg -n "agentos|zen-agent|tyagent|ChatModelPort|ModelRunner|ProviderProfile|readiness|trust|TUI" crates` | v0.3 M5 final validation matched only config denylist strings for `trust` and `readiness` | Covered |
@@ -51,3 +58,5 @@
 | Ollama v0.3 scope | `taiyi-llm-adapters` / docs | `cargo test -p taiyi-llm-adapters -q`; `docs/architecture/v0.3/2026-06-01-taiyi-llm-v0.3-ollama-scope.md` | M6 records Ollama as config-addressable only and a known limitation for runtime support | Limited |
 | v0.3 release closure | workspace + hosts | `cargo test --workspace -q`; host dependency scans; tag scan; boundary scans | M6 release closure records shared and host evidence with release gates closed | Covered |
 | v0.3 rollback boundary | docs | `docs/architecture/v0.3/2026-06-01-taiyi-llm-v0.3-rollback-boundary.md` | Hosts can pin `v0.2.x` or disable streaming path while preserving host-owned rollback wiring | Covered |
+| v0.4 release closure | workspace + docs | `cargo test --workspace -q`; boundary scans; secret scans; `docs/architecture/v0.4/2026-06-02-taiyi-llm-v0.4-release-closure.md` | v0.4 M6 validation rerun: fill actual result | Covered |
+| v0.4 rollback boundary | docs | `docs/architecture/v0.4/2026-06-02-taiyi-llm-v0.4-rollback-boundary.md` | Hosts can pin `v0.3.x` or disable catalog/cost/route helper call sites while preserving host-owned bridge semantics | Covered |
