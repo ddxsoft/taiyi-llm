@@ -41,6 +41,8 @@ pub enum RouteSelectionRejectionReason {
 pub enum RouteSelectionError {
     #[error(transparent)]
     Catalog(#[from] crate::CatalogError),
+    #[error(transparent)]
+    Cost(#[from] crate::CostEstimationError),
 }
 
 pub fn select_catalog_routes(
@@ -69,10 +71,31 @@ pub fn select_catalog_routes(
         };
 
         match validation {
-            crate::CapabilityValidation::Supported => supported.push(RouteSelectionCandidate {
-                route,
-                estimated_cost: None,
-            }),
+            crate::CapabilityValidation::Supported => {
+                let estimated_cost = match request.usage.as_ref() {
+                    Some(usage) => match catalog.estimate_model_cost(
+                        &route.provider_id,
+                        &route.model,
+                        Some(usage),
+                    ) {
+                        Ok(cost) => Some(cost),
+                        Err(crate::CatalogCostEstimationError::Cost(
+                            crate::CostEstimationError::MissingPriceMetadata { .. },
+                        )) => None,
+                        Err(crate::CatalogCostEstimationError::Cost(error)) => {
+                            return Err(RouteSelectionError::Cost(error));
+                        }
+                        Err(crate::CatalogCostEstimationError::Catalog(error)) => {
+                            return Err(RouteSelectionError::Catalog(error));
+                        }
+                    },
+                    None => None,
+                };
+                supported.push(RouteSelectionCandidate {
+                    route,
+                    estimated_cost,
+                });
+            }
             unsupported @ crate::CapabilityValidation::Unsupported { .. } => {
                 rejected.push(RouteSelectionRejectedRoute {
                     route_id: route.route_id,
@@ -82,6 +105,20 @@ pub fn select_catalog_routes(
                 });
             }
         }
+    }
+
+    if request.order_by_estimated_cost {
+        supported.sort_by(
+            |left, right| match (&left.estimated_cost, &right.estimated_cost) {
+                (Some(left_cost), Some(right_cost)) => left_cost
+                    .total_cost_microunits
+                    .cmp(&right_cost.total_cost_microunits)
+                    .then_with(|| left.route.route_id.cmp(&right.route.route_id)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => left.route.route_id.cmp(&right.route.route_id),
+            },
+        );
     }
 
     Ok(RouteSelection {

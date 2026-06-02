@@ -90,3 +90,50 @@ fn filters_routes_that_do_not_support_required_capabilities() {
             && reasons == &vec![UnsupportedCapabilityReason::ToolsUnsupported]
     ));
 }
+
+#[test]
+fn orders_supported_routes_by_estimated_total_cost_when_requested() {
+    let mut openai = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+    let anthropic = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/anthropic.json"
+    ))
+    .unwrap();
+    openai.providers.extend(anthropic.providers);
+
+    let request = RouteSelectionRequest {
+        routes: vec![
+            LlmRoute::new("expensive", "anthropic", "claude-3-5-sonnet-latest"),
+            LlmRoute::new("cheap", "openai", "gpt-4o-mini"),
+        ],
+        requirement: CapabilityRequirement {
+            needs_tools: true,
+            needs_streaming: true,
+            ..Default::default()
+        },
+        usage: Some(taiyi_llm_core::LlmUsage {
+            input_tokens: Some(1_000_000),
+            output_tokens: Some(1_000_000),
+            total_tokens: Some(2_000_000),
+        }),
+        order_by_estimated_cost: true,
+    };
+
+    let selection = select_catalog_routes(&openai, request).unwrap();
+
+    assert_eq!(selection.supported.len(), 2);
+    assert_eq!(selection.supported[0].route.route_id, "cheap");
+    assert_eq!(selection.supported[1].route.route_id, "expensive");
+    assert!(selection.supported[0]
+        .estimated_cost
+        .as_ref()
+        .unwrap()
+        .total_cost_microunits
+        < selection.supported[1]
+            .estimated_cost
+            .as_ref()
+            .unwrap()
+            .total_cost_microunits);
+}
