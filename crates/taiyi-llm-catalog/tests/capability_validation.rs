@@ -143,3 +143,92 @@ fn rejects_estimated_context_when_model_window_is_unknown() {
             }]
     ));
 }
+
+#[test]
+fn accepts_image_input_when_model_supports_image_modality() {
+    let model = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/anthropic.json"
+    ))
+    .unwrap()
+    .model("anthropic", "claude-3-5-sonnet-latest")
+    .unwrap()
+    .clone();
+
+    let validation = validate_model_capabilities(
+        &model,
+        &CapabilityRequirement {
+            required_input_modalities: vec![
+                taiyi_llm_catalog::ModelModality::Text,
+                taiyi_llm_catalog::ModelModality::Image,
+            ],
+            required_output_modalities: vec![taiyi_llm_catalog::ModelModality::Text],
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(validation, CapabilityValidation::Supported);
+}
+
+#[test]
+fn rejects_missing_input_modality() {
+    let model = openai_model();
+
+    let validation = validate_model_capabilities(
+        &model,
+        &CapabilityRequirement {
+            required_input_modalities: vec![taiyi_llm_catalog::ModelModality::Image],
+            ..Default::default()
+        },
+    );
+
+    assert!(matches!(
+        validation,
+        CapabilityValidation::Unsupported { ref reasons }
+            if reasons == &vec![UnsupportedCapabilityReason::InputModalityUnsupported {
+                modality: taiyi_llm_catalog::ModelModality::Image,
+            }]
+    ));
+}
+
+#[test]
+fn rejects_missing_output_modality() {
+    let model = openai_model();
+
+    let validation = validate_model_capabilities(
+        &model,
+        &CapabilityRequirement {
+            required_output_modalities: vec![taiyi_llm_catalog::ModelModality::Image],
+            ..Default::default()
+        },
+    );
+
+    assert!(matches!(
+        validation,
+        CapabilityValidation::Unsupported { ref reasons }
+            if reasons == &vec![UnsupportedCapabilityReason::OutputModalityUnsupported {
+                modality: taiyi_llm_catalog::ModelModality::Image,
+            }]
+    ));
+}
+
+#[test]
+fn fixture_flags_expose_vision_image_audio_and_file_capabilities() {
+    let anthropic = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/anthropic.json"
+    ))
+    .unwrap()
+    .model("anthropic", "claude-3-5-sonnet-latest")
+    .unwrap()
+    .clone();
+    let openai = openai_model();
+    let ollama = ollama_model();
+
+    assert!(anthropic.capabilities.supports_vision);
+    assert!(anthropic.capabilities.supports_image_input);
+    assert!(!anthropic.capabilities.supports_audio_input);
+    assert!(!anthropic.capabilities.supports_file_input);
+
+    assert!(!openai.capabilities.supports_vision);
+    assert!(!openai.capabilities.supports_audio_input);
+    assert!(!ollama.capabilities.supports_file_input);
+}
