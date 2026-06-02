@@ -16,3 +16,59 @@ pub struct RouteSelectionCandidate {
     pub route: LlmRoute,
     pub estimated_cost: Option<CostEstimate>,
 }
+
+#[derive(Clone, Debug)]
+pub struct RouteSelection {
+    pub supported: Vec<RouteSelectionCandidate>,
+    pub rejected: Vec<RouteSelectionRejectedRoute>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RouteSelectionRejectedRoute {
+    pub route_id: String,
+    pub provider_id: String,
+    pub model: String,
+    pub reason: crate::CapabilityValidation,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RouteSelectionError {
+    #[error(transparent)]
+    Catalog(#[from] crate::CatalogError),
+}
+
+pub fn select_catalog_routes(
+    catalog: &crate::ModelCatalog,
+    request: RouteSelectionRequest,
+) -> Result<RouteSelection, RouteSelectionError> {
+    let mut supported = Vec::new();
+    let mut rejected = Vec::new();
+
+    for route in request.routes {
+        let validation = catalog.validate_model_capabilities(
+            &route.provider_id,
+            &route.model,
+            &request.requirement,
+        )?;
+
+        match validation {
+            crate::CapabilityValidation::Supported => supported.push(RouteSelectionCandidate {
+                route,
+                estimated_cost: None,
+            }),
+            unsupported @ crate::CapabilityValidation::Unsupported { .. } => {
+                rejected.push(RouteSelectionRejectedRoute {
+                    route_id: route.route_id,
+                    provider_id: route.provider_id,
+                    model: route.model,
+                    reason: unsupported,
+                });
+            }
+        }
+    }
+
+    Ok(RouteSelection {
+        supported,
+        rejected,
+    })
+}

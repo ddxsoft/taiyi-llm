@@ -22,6 +22,9 @@ pub use error::CatalogError;
 pub use loader::{load_model_catalog_json_file, parse_model_catalog_json};
 pub use model::{ModelCapabilities, ModelCatalogEntry, ModelModality};
 pub use provider::{ModelCatalog, ProviderCatalogEntry, ProviderKind};
-pub use route_selection::{RouteSelectionCandidate, RouteSelectionRequest};
+pub use route_selection::{
+    select_catalog_routes, RouteSelection, RouteSelectionCandidate, RouteSelectionError,
+    RouteSelectionRejectedRoute, RouteSelectionRequest,
+};
 pub use source::CatalogSource;
 pub use validation::validate_model_catalog;
