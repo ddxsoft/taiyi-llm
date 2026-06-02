@@ -59,4 +59,14 @@ impl ModelCatalog {
                 model_id: model_id.to_string(),
             })
     }
+
+    pub fn validate_model_capabilities(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        requirement: &crate::CapabilityRequirement,
+    ) -> Result<crate::CapabilityValidation, crate::CatalogError> {
+        let model = self.model(provider_id, model_id)?;
+        Ok(crate::validate_model_capabilities(model, requirement))
+    }
 }

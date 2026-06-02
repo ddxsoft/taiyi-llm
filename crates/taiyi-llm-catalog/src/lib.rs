@@ -1,5 +1,6 @@
 //! Provider-neutral model catalog contracts for the Taiyi shared LLM provider layer.
 
+pub mod capability;
 pub mod error;
 pub mod loader;
 pub mod model;
@@ -7,6 +8,10 @@ pub mod provider;
 pub mod source;
 pub mod validation;
 
+pub use capability::{
+    validate_model_capabilities, CapabilityRequirement, CapabilityValidation,
+    UnsupportedCapabilityReason,
+};
 pub use error::CatalogError;
 pub use loader::{load_model_catalog_json_file, parse_model_catalog_json};
 pub use model::{ModelCapabilities, ModelCatalogEntry, ModelModality};

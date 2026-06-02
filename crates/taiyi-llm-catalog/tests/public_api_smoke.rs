@@ -1,6 +1,7 @@
 use taiyi_llm_catalog::{
-    CatalogSource, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelModality,
-    ProviderCatalogEntry, ProviderKind,
+    validate_model_capabilities, CapabilityRequirement, CapabilityValidation, CatalogSource,
+    ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelModality, ProviderCatalogEntry,
+    ProviderKind, UnsupportedCapabilityReason,
 };
 
 #[test]
@@ -47,4 +48,53 @@ fn catalog_public_api_is_importable() {
 
     assert_eq!(catalog.providers[0].provider_id, "openai");
     assert_eq!(catalog.providers[0].models[0].model_id, "gpt-4o-mini");
+}
+
+#[test]
+fn capability_validation_public_api_is_importable() {
+    let catalog = taiyi_llm_catalog::parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+    let model = catalog.model("openai", "gpt-4o-mini").unwrap();
+
+    let requirement = CapabilityRequirement {
+        needs_tools: true,
+        needs_streaming: true,
+        needs_json_mode: true,
+        estimated_context_tokens: Some(4096),
+        required_input_modalities: vec![taiyi_llm_catalog::ModelModality::Text],
+        required_output_modalities: vec![taiyi_llm_catalog::ModelModality::Text],
+        needs_system_prompt: true,
+    };
+
+    assert_eq!(
+        validate_model_capabilities(model, &requirement),
+        CapabilityValidation::Supported
+    );
+
+    let unsupported = catalog
+        .validate_model_capabilities(
+            "openai",
+            "gpt-4o-mini",
+            &CapabilityRequirement {
+                needs_tools: false,
+                needs_streaming: false,
+                needs_json_mode: false,
+                estimated_context_tokens: Some(129_000),
+                required_input_modalities: vec![],
+                required_output_modalities: vec![],
+                needs_system_prompt: false,
+            },
+        )
+        .unwrap();
+
+    assert!(matches!(
+        unsupported,
+        CapabilityValidation::Unsupported { ref reasons }
+            if reasons.contains(&UnsupportedCapabilityReason::ContextWindowExceeded {
+                requested_tokens: 129_000,
+                context_window_tokens: 128_000,
+            })
+    ));
 }
