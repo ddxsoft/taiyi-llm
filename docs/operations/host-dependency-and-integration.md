@@ -23,7 +23,7 @@
 将下面占位 URL 换成你们实际的 remote（与 `workspace.package.repository` 一致）：
 
 ```text
-https://github.com/taiyi-soft/taiyi-llm.git
+https://github.com/ddxsoft/taiyi-llm.git
 ```
 
 打 tag 示例（在 `taiyi-llm` 仓库维护者执行）：
@@ -50,10 +50,10 @@ Tag 命名：`v{major}.{minor}.{patch}`，与 crate version 对齐。
 在宿主根 `Cargo.toml` 的 `[workspace.dependencies]` 中集中声明（完整片段见 `docs/operations/templates/host-workspace-dependencies.toml.example`）：
 
 ```toml
-taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
-taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
-taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
-taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-core = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-adapters = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-reliable = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-config = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.0" }
 ```
 
 ### 2.1 v0.2.1 hardening tag
@@ -69,10 +69,10 @@ taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = 
 宿主准备升级到 `v0.2.1` 时，默认应提交：
 
 ```toml
-taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
-taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
-taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
-taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+taiyi-llm-core = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.1" }
+taiyi-llm-adapters = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.1" }
+taiyi-llm-reliable = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.1" }
+taiyi-llm-config = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.1" }
 ```
 
 宿主 bridge 如有 exhaustive match、严格 fixture projection 或事件字段白名单，必须同步处理：
@@ -101,10 +101,10 @@ taiyi-llm-config = { workspace = true }
 当 `v0.3.0` tag 创建后，宿主 release-mode 依赖应切换到：
 
 ```toml
-taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
-taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
-taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
-taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
+taiyi-llm-core = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.3.0" }
+taiyi-llm-adapters = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.3.0" }
+taiyi-llm-reliable = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.3.0" }
+taiyi-llm-config = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.3.0" }
 ```
 
 `v0.3` release closure covers:
@@ -125,11 +125,11 @@ taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = 
 When `v0.4.0` tag is created, host release-mode dependencies should include `taiyi-llm-catalog` in addition to the existing runtime crates:
 
 ```toml
-taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
-taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
-taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
-taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
-taiyi-llm-catalog = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-core = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-adapters = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-reliable = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-config = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
+taiyi-llm-catalog = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
 ```
 
 `v0.4` release closure covers:

@@ -2,32 +2,32 @@
 # 将 TAIYI_LLM_GIT_URL 与 tag 换成实际值；提交后由 Cargo.lock pin commit。
 
 # --- begin taiyi-llm (git tag) ---
-taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
-taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
-taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
-taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-core = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-adapters = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-reliable = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.0" }
+taiyi-llm-config = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.0" }
 # --- end taiyi-llm ---
 
 # --- begin taiyi-llm (v0.2.1 hardening example) ---
-# taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
-# taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
-# taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
-# taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.2.1" }
+# taiyi-llm-core = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.1" }
+# taiyi-llm-adapters = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.1" }
+# taiyi-llm-reliable = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.1" }
+# taiyi-llm-config = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.2.1" }
 # --- end taiyi-llm ---
 
 # --- begin taiyi-llm (v0.3.0 streaming release example) ---
-# taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
-# taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
-# taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
-# taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.3.0" }
+# taiyi-llm-core = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.3.0" }
+# taiyi-llm-adapters = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.3.0" }
+# taiyi-llm-reliable = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.3.0" }
+# taiyi-llm-config = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.3.0" }
 # --- end taiyi-llm ---
 
 # --- begin taiyi-llm (v0.4.0 catalog release example) ---
-# taiyi-llm-core = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
-# taiyi-llm-adapters = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
-# taiyi-llm-reliable = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
-# taiyi-llm-config = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
-# taiyi-llm-catalog = { git = "https://github.com/taiyi-soft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-core = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-adapters = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-reliable = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-config = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
+# taiyi-llm-catalog = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v0.4.0" }
 # --- end taiyi-llm ---
 
 # bridge crate Cargo.toml 示例：
