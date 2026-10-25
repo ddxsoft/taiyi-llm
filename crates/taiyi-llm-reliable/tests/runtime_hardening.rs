@@ -62,9 +62,10 @@ enum Mode {
 #[derive(Clone)]
 struct Factory {
     mode: Mode,
-    log: Arc<Mutex<Vec<(String, Option<CredentialRef>)>>>,
+    log: CredentialLog,
     calls: Arc<AtomicUsize>,
 }
+type CredentialLog = Arc<Mutex<Vec<(String, Option<CredentialRef>)>>>;
 impl Factory {
     fn new(mode: Mode) -> Self {
         Self {
@@ -398,4 +399,65 @@ fn shared_pool_rotation_and_debug_and_zero_attempts() {
         .policy(p)
         .build()
         .is_err());
+}
+
+// A legal Clone need not share interior state. The runtime must own one factory.
+#[derive(Default)]
+struct SnapshotFactory(AtomicUsize);
+impl Clone for SnapshotFactory {
+    fn clone(&self) -> Self {
+        Self(AtomicUsize::new(self.0.load(Ordering::SeqCst)))
+    }
+}
+struct NumberDriver(usize);
+#[async_trait::async_trait]
+impl LlmDriverFactory for SnapshotFactory {
+    async fn build_driver(&self, _: &LlmRoute) -> Result<Arc<dyn LlmDriver>, LlmError> {
+        Ok(Arc::new(NumberDriver(
+            self.0.fetch_add(1, Ordering::SeqCst),
+        )))
+    }
+}
+#[async_trait::async_trait]
+impl LlmDriver for NumberDriver {
+    async fn complete(&self, _: LlmRequest) -> Result<LlmResponse, LlmError> {
+        let mut response = response();
+        response
+            .message
+            .content
+            .push(LlmContentBlock::Text(self.0.to_string()));
+        Ok(response)
+    }
+    fn stream(
+        &self,
+        _: LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send>> {
+        Box::pin(stream::iter(vec![
+            Ok(LlmStreamEvent::MessageStart),
+            Ok(LlmStreamEvent::TextDelta(self.0.to_string())),
+            Ok(LlmStreamEvent::MessageEnd {
+                finish_reason: None,
+            }),
+        ]))
+    }
+}
+#[tokio::test]
+async fn complete_retains_factory_state_across_calls() {
+    let driver = ReliableLlmDriverBuilder::new(SnapshotFactory::default())
+        .routes(vec![LlmRoute::new("p", "p", "m")])
+        .build()
+        .unwrap();
+    for n in 0..2 {
+        assert_eq!(
+            driver.complete(request()).await.unwrap().message.content,
+            vec![LlmContentBlock::Text(n.to_string())]
+        );
+    }
+    for n in 2..4 {
+        let events = driver.stream(request()).collect::<Vec<_>>().await;
+        assert_eq!(
+            events[1].as_ref().unwrap(),
+            &LlmStreamEvent::TextDelta(n.to_string())
+        );
+    }
 }

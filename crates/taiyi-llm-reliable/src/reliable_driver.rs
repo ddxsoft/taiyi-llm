@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub struct ReliableLlmDriver<F> {
-    factory: F,
+    factory: Arc<F>,
     routes: Vec<LlmRoute>,
     policy: LlmFallbackPolicy,
     event_sink: Arc<dyn LlmFallbackEventSink>,
@@ -71,7 +71,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
         }
 
         Ok(ReliableLlmDriver {
-            factory: self.factory,
+            factory: Arc::new(self.factory),
             routes: self.routes,
             policy: self.policy,
             event_sink: self.event_sink,
