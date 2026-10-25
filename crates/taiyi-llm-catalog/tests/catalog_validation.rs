@@ -74,7 +74,7 @@ fn rejects_empty_provider_id() {
     let error = validate_model_catalog(&catalog).unwrap_err();
 
     assert!(
-        matches!(error, CatalogError::MissingRequiredField { ref field } if *field == "provider_id")
+        matches!(error, CatalogError::MissingRequiredField { field } if field == "provider_id")
     );
 }
 
@@ -167,7 +167,7 @@ fn rejects_cost_with_missing_effective_date() {
 
     assert!(matches!(
         error,
-        CatalogError::MissingRequiredField { ref field } if *field == "cost.effective_date"
+        CatalogError::MissingRequiredField { field } if field == "cost.effective_date"
     ));
 }
 
@@ -188,8 +188,8 @@ fn rejects_zero_token_price() {
 
     assert!(matches!(
         error,
-        CatalogError::InvalidCostMetadata { ref field }
-            if *field == "cost.input_token_price.amount_microunits"
+        CatalogError::InvalidCostMetadata { field }
+            if field == "cost.input_token_price.amount_microunits"
     ));
 }
 

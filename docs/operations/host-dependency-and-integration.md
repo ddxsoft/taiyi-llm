@@ -1,7 +1,8 @@
-# 宿主依赖与接入指南（taiyi-llm v0.2.x）
+# 宿主依赖与接入指南（taiyi-llm v0.4.1）
 
-> 日期：2026-06-01  
-> 状态：Implemented  
+> 更新：2026-10-25
+>
+> 状态：v0.4.1 修复候选；历史接入步骤保留如下
 > 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
 
 ## 1. 依赖策略（团队默认）
@@ -145,6 +146,18 @@ taiyi-llm-catalog = { git = "https://github.com/ddxsoft/taiyi-llm.git", tag = "v
 - Remote credential vault, OAuth, auth gateway, or secret storage.
 - Host profile/store/UI/trust/readiness/TUI/persistence ownership.
 - Ollama runtime discovery, model pull, or local service state management.
+
+### 2.4 v0.4.1 修复版本迁移
+
+五个包现统一为 `0.4.1`。待发布完成后，把上节的五个 tag 一并调整为 `v0.4.1` 并刷新 lockfile。此前 tag 对应的包版本仍是 `0.1.0`；同时写有 `version = "0.1"` 的依赖需要更新为 `version = "0.4.1"` 或移除额外版本约束。仅指定 Git tag 的现有宿主可保留公开接口与枚举匹配代码。
+
+工厂应使用 `build_driver` 收到的路由解析凭证：`route.credential_pool.as_ref().and_then(CredentialPool::next_ref)`。可靠性层传入包含单个已租用凭证的池，每次重试可重新调用工厂；工厂应依据该次路由构建驱动，避免缓存旧凭证。瞬时失败保留本次凭证，认证拒绝或限流可切换到另一凭证，均受 `max_attempts_per_route` 约束。
+
+默认 `ManualOnly` 现在按配置持续抑制失败线路。需要操作员恢复时，组装时保留传入 `suppress_registry` 的 `Arc<ProfileSuppressRegistry>`，随后调用 `clear(route_id)`；需要自动恢复时显式配置 `revert_after_ttl_ms`，实际等待为它与 `suppress_ttl_ms` 的较大值。
+
+`metadata.cancellation = Some(...)` 是调用前取消声明，不是可变的取消令牌。运行中的取消通过丢弃调用 future 或输出 stream 触发。`timeout_override_ms` 是单次 HTTP 尝试从发送到响应读取完成的总超时；多次重试或 fallback 各自重新计时。
+
+本分支的两个宿主快照使用本地源替换执行测试，原宿主源码与 lockfile 保持原状。正式 tag 模式的升级与测试属于发布后的集成步骤。详细结果见 [v0.4.1 验证记录](v0.4.1-release-validation.md)。
 
 ## 3. 本机 path 覆盖（不提交）
 

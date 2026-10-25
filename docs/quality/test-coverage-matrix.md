@@ -1,7 +1,25 @@
 # Taiyi LLM Test Coverage Matrix
 
-> 日期：2026-06-01
-> 版本：v0.4 M6
+> 更新：2026-10-25
+> 当前版本：v0.4.1；下方旧版本条目为历史证据。
+
+## v0.4.1 回归覆盖
+
+| 能力 | 验证 | 结果 |
+| --- | --- | --- |
+| 增量网络流、UTF-8、CRLF、多行 SSE、心跳与未知事件 | adapters `runtime_hardening` 的 TCP 分段与门控服务端 | 首事件在最终帧前交付；终止标记无需等 EOF |
+| adapter 资源释放、截断与已知事件格式错误 | 同上，真实 HTTP 流与断连观察 | 丢弃流释放连接；截断返回 Transient，格式错误返回 SchemaMismatch |
+| 取消、图片、双向超时覆盖、工具参数与安全诊断 | adapters `runtime_hardening` 和既有 provider tests | 拒绝预取消/图片；缩短及延长超时；配置与解析 source 脱敏 |
+| 真实凭证选择、普通重试保留凭证 | reliable `runtime_hardening` | 工厂实际解析 A/B 引用；认证与限流切换，瞬时重试保留 |
+| reliable 流交付、丢弃、早期重试和部分失败 | 同上及 `reliable_streaming` | 无完整流缓存；可见输出后不重放；空流走失败流程 |
+| 取消及工厂失败 | reliable `runtime_hardening` | 取消不切换、不记录失败、不抑制；AuthMissing 工厂错误可 fallback |
+| 工厂与池状态共享、零次尝试、恢复策略 | reliable `runtime_hardening` | 克隆共享发行状态；跨 complete/stream 工厂状态保留；ManualOnly/TTL 生效 |
+| 成本排序与无效配置 | catalog `route_selection`、config `runtime_config_smoke` | 拒绝混合币种排序；显式顺序保留；拒绝零次尝试 |
+| 独立审查 | 设计对照、代码阅读、独立工厂探针 | 发现的 P2 工厂克隆回归已修复并补回归；无剩余重要问题 |
+
+当前全量、宿主快照测试与静态检查的具体次数、限制见 [v0.4.1 发布验证](../operations/v0.4.1-release-validation.md)。
+
+## 历史验证
 
 | Capability | Crate | Test Target | Evidence | Status |
 | --- | --- | --- | --- | --- |

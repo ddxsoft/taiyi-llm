@@ -40,11 +40,16 @@ pub struct LlmProviderRequestDefaults {
     pub provider_option_allowlist: Vec<String>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum LlmProviderCredentialConfig {
-    Env { names: Vec<String> },
-    InlineSecret { value: String },
+    Env {
+        names: Vec<String>,
+    },
+    InlineSecret {
+        value: String,
+    },
+    #[default]
     None,
 }
 
@@ -55,12 +60,6 @@ impl fmt::Debug for LlmProviderCredentialConfig {
             Self::InlineSecret { .. } => f.write_str("InlineSecret([REDACTED])"),
             Self::None => f.write_str("None"),
         }
-    }
-}
-
-impl Default for LlmProviderCredentialConfig {
-    fn default() -> Self {
-        Self::None
     }
 }
 
