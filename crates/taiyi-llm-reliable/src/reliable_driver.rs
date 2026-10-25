@@ -6,8 +6,9 @@ use taiyi_llm_core::{
 };
 
 use crate::{
-    LlmDriverFactory, LlmFallbackEvent, LlmFallbackEventKind, LlmFallbackEventSink,
-    LlmFallbackPolicy, LlmRoute, ProfileSuppressRegistry, RecordingFallbackEventSink,
+    CredentialPool, CredentialRef, FallbackRevertPolicy, LlmDriverFactory, LlmFallbackEvent,
+    LlmFallbackEventKind, LlmFallbackEventSink, LlmFallbackPolicy, LlmRoute,
+    ProfileSuppressRegistry, RecordingFallbackEventSink,
 };
 
 pub struct ReliableLlmDriver<F> {
@@ -58,6 +59,11 @@ impl<F> ReliableLlmDriverBuilder<F> {
     }
 
     pub fn build(self) -> Result<ReliableLlmDriver<F>, LlmError> {
+        if self.policy.max_attempts_per_route == 0 {
+            return Err(LlmError::unsupported(
+                "max_attempts_per_route must be greater than zero",
+            ));
+        }
         if self.routes.is_empty() {
             return Err(LlmError::unsupported(
                 "reliable llm driver requires at least one route",
@@ -80,115 +86,264 @@ where
     F: LlmDriverFactory + Clone + Send + Sync + 'static,
 {
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
-        let request_id = req.metadata.request_id.clone();
-        let mut last_error = None;
-
-        for route in &self.routes {
-            if self.suppress.is_suppressed(&route.route_id).await {
-                continue;
-            }
-
-            let driver = self.factory.build_driver(route).await?;
-
-            for attempt in 1..=self.policy.max_attempts_per_route {
-                match driver.complete(req.clone()).await {
-                    Ok(response) => return Ok(response),
-                    Err(error) => {
-                        let kind = failure_kind(&error);
-                        let credential_rotated = if kind.is_credential_rotatable() {
-                            route
-                                .credential_pool
-                                .as_ref()
-                                .and_then(|pool| pool.rotate_after_failure())
-                                .is_some()
-                        } else {
-                            false
-                        };
-                        self.record_event(provider_metadata_event(
-                            &error,
-                            LlmFallbackEvent::new(
-                            LlmFallbackEventKind::RouteFailed,
-                            request_id.clone(),
-                            route,
-                            Some(kind.clone()),
-                            Some(attempt),
-                            credential_rotated,
-                            ),
-                        ))
-                        .await;
-
-                        let can_retry = attempt < self.policy.max_attempts_per_route
-                            && self.policy.should_retry_within_route(&kind);
-                        if can_retry {
-                            sleep_backoff(&self.policy, attempt).await;
-                            last_error = Some(error);
-                            continue;
-                        }
-
-                        let should_fallback = self.policy.should_fallback(&kind);
-                        last_error = Some(error);
-
-                        if should_fallback {
-                            self.suppress
-                                .suppress(
-                                    &route.route_id,
-                                    Duration::from_millis(self.policy.suppress_ttl_ms),
-                                )
-                                .await;
-                            break;
-                        }
-
-                        return Err(last_error.expect("error just assigned"));
-                    }
-                }
-            }
-
-            if let Some(next_route) = self
-                .routes
-                .iter()
-                .skip_while(|candidate| candidate.route_id != route.route_id)
-                .skip(1)
-                .find(|candidate| !self.routes.is_empty() && candidate.route_id != route.route_id)
-            {
-                self.record_event(LlmFallbackEvent::new(
-                    LlmFallbackEventKind::FallbackSelected,
-                    request_id.clone(),
-                    next_route,
-                    None,
-                    None,
-                    false,
-                ))
-                .await;
+        let mut run = Run::new(self.clone_runtime(), req);
+        loop {
+            let driver = run.driver().await?;
+            match driver.complete(run.req.clone()).await {
+                Ok(response) => return Ok(response),
+                Err(error) => run.fail(error, None).await?,
             }
         }
-
-        Err(last_error.unwrap_or_else(|| {
-            LlmError::unsupported("all reliable llm routes are suppressed or unavailable")
-        }))
     }
 
     fn stream(
         &self,
         req: LlmRequest,
     ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
-        let factory = self.factory.clone();
-        let routes = self.routes.clone();
-        let policy = self.policy.clone();
-        let event_sink = self.event_sink.clone();
-        let suppress = self.suppress.clone();
-
-        Box::pin(
-            stream::once(async move {
-                collect_reliable_stream(factory, routes, policy, event_sink, suppress, req).await
-            })
-            .flat_map(stream::iter),
-        )
+        let state = StreamRun {
+            run: Run::streaming(self.clone_runtime(), req),
+            upstream: None,
+            phase: LlmStreamPhase::BeforeFirstVisibleEvent,
+            saw_end: false,
+            done: false,
+        };
+        Box::pin(stream::unfold(state, |mut state| async move {
+            if state.done {
+                return None;
+            }
+            loop {
+                if state.upstream.is_none() {
+                    match state.run.driver().await {
+                        Ok(driver) => state.upstream = Some(driver.stream(state.run.req.clone())),
+                        Err(error) => {
+                            state.done = true;
+                            return Some((Err(error), state));
+                        }
+                    }
+                }
+                match state
+                    .upstream
+                    .as_mut()
+                    .expect("upstream initialized")
+                    .next()
+                    .await
+                {
+                    Some(Ok(event)) => {
+                        state.saw_end |= matches!(event, LlmStreamEvent::MessageEnd { .. });
+                        state.phase = next_stream_phase(state.phase, &event);
+                        return Some((Ok(event), state));
+                    }
+                    None if state.saw_end => return None,
+                    item => {
+                        let error = match item {
+                            Some(Err(error)) => error,
+                            None => LlmError::provider(
+                                LlmFailureKind::Transient,
+                                None,
+                                None,
+                                None,
+                                Some("provider stream ended before MessageEnd".into()),
+                                None,
+                            ),
+                            Some(Ok(_)) => unreachable!(),
+                        };
+                        // Drop the HTTP stream before backoff or fallback.
+                        state.upstream = None;
+                        if state.phase != LlmStreamPhase::BeforeFirstVisibleEvent {
+                            state.done = true;
+                            return Some((Err(error), state));
+                        }
+                        if let Err(error) = state.run.fail(error, Some(state.phase)).await {
+                            state.done = true;
+                            return Some((Err(error), state));
+                        }
+                    }
+                }
+            }
+        }))
     }
 }
 
-impl<F> ReliableLlmDriver<F> {
-    async fn record_event(&self, event: LlmFallbackEvent) {
-        let _ = self.event_sink.record(event).await;
+impl<F: Clone> ReliableLlmDriver<F> {
+    fn clone_runtime(&self) -> Self {
+        Self {
+            factory: self.factory.clone(),
+            routes: self.routes.clone(),
+            policy: self.policy.clone(),
+            event_sink: self.event_sink.clone(),
+            suppress: self.suppress.clone(),
+        }
+    }
+}
+
+type ProviderStream = Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send>>;
+struct StreamRun<F> {
+    run: Run<F>,
+    upstream: Option<ProviderStream>,
+    phase: LlmStreamPhase,
+    saw_end: bool,
+    done: bool,
+}
+
+/// One execution's route/credential lease, shared by complete and stream paths.
+struct Run<F> {
+    runtime: ReliableLlmDriver<F>,
+    req: LlmRequest,
+    index: usize,
+    attempt: usize,
+    selected: bool,
+    credential: Option<CredentialRef>,
+    last_error: Option<LlmError>,
+    fallback: bool,
+    streaming: bool,
+}
+impl<F: LlmDriverFactory> Run<F> {
+    fn new(runtime: ReliableLlmDriver<F>, req: LlmRequest) -> Self {
+        Self {
+            runtime,
+            req,
+            index: 0,
+            attempt: 1,
+            selected: false,
+            credential: None,
+            last_error: None,
+            fallback: false,
+            streaming: false,
+        }
+    }
+    fn streaming(runtime: ReliableLlmDriver<F>, req: LlmRequest) -> Self {
+        let mut run = Self::new(runtime, req);
+        run.streaming = true;
+        run
+    }
+    fn phase(&self) -> Option<LlmStreamPhase> {
+        self.streaming
+            .then_some(LlmStreamPhase::BeforeFirstVisibleEvent)
+    }
+    fn selection_phase(&self) -> Option<&'static str> {
+        self.phase().map(stream_phase_label)
+    }
+    async fn driver(&mut self) -> Result<Arc<dyn LlmDriver>, LlmError> {
+        if self.req.metadata.cancellation.is_some() {
+            return Err(LlmError::Cancelled {
+                message: "request cancelled".into(),
+            });
+        }
+        loop {
+            if !self.selected {
+                while let Some(route) = self.runtime.routes.get(self.index) {
+                    if !self.runtime.suppress.is_suppressed(&route.route_id).await {
+                        break;
+                    }
+                    self.index += 1;
+                }
+                let Some(route) = self.runtime.routes.get(self.index) else {
+                    return Err(self.last_error.take().unwrap_or_else(|| {
+                        LlmError::unsupported(
+                            "all reliable llm routes are suppressed or unavailable",
+                        )
+                    }));
+                };
+                if self.fallback {
+                    let mut event = LlmFallbackEvent::new(
+                        LlmFallbackEventKind::FallbackSelected,
+                        self.req.metadata.request_id.clone(),
+                        route,
+                        None,
+                        None,
+                        false,
+                    );
+                    if let Some(phase) = self.selection_phase() {
+                        event = event.with_stream_phase(phase);
+                    }
+                    let _ = self.runtime.event_sink.record(event).await;
+                }
+                self.credential = route
+                    .credential_pool
+                    .as_ref()
+                    .and_then(CredentialPool::next_ref);
+                self.attempt = 1;
+                self.selected = true;
+            }
+            let mut pinned = self.runtime.routes[self.index].clone();
+            if let Some(credential) = &self.credential {
+                pinned.credential_pool = Some(CredentialPool::new(vec![credential.clone()]));
+            }
+            match self.runtime.factory.build_driver(&pinned).await {
+                Ok(driver) => return Ok(driver),
+                Err(error) => self.fail(error, self.phase()).await?,
+            }
+        }
+    }
+    async fn fail(
+        &mut self,
+        error: LlmError,
+        phase: Option<LlmStreamPhase>,
+    ) -> Result<(), LlmError> {
+        if matches!(error, LlmError::Cancelled { .. }) {
+            return Err(error);
+        }
+        let route = &self.runtime.routes[self.index];
+        let policy = &self.runtime.policy;
+        let kind = failure_kind(&error);
+        let budget = self.attempt < policy.max_attempts_per_route;
+        let next = if budget && kind.is_credential_rotatable() {
+            self.credential.as_ref().and_then(|current| {
+                route
+                    .credential_pool
+                    .as_ref()
+                    .and_then(|p| p.next_different(current))
+            })
+        } else {
+            None
+        };
+        let rotated = next.is_some();
+        let mut event = provider_metadata_event(
+            &error,
+            LlmFallbackEvent::new(
+                LlmFallbackEventKind::RouteFailed,
+                self.req.metadata.request_id.clone(),
+                route,
+                Some(kind.clone()),
+                Some(self.attempt),
+                rotated,
+            ),
+        );
+        if let Some(phase) = phase {
+            event = event.with_stream_phase(stream_phase_label(phase));
+        }
+        let _ = self.runtime.event_sink.record(event).await;
+        if budget && (rotated || policy.should_retry_within_route(&kind)) {
+            if let Some(next) = next {
+                self.credential = Some(next);
+            }
+            sleep_backoff(policy, self.attempt).await;
+            self.attempt += 1;
+            self.last_error = Some(error);
+            return Ok(());
+        }
+        if !policy.should_fallback(&kind) {
+            return Err(error);
+        }
+        match policy.revert_policy {
+            FallbackRevertPolicy::ManualOnly => {
+                self.runtime.suppress.suppress_manual(&route.route_id).await
+            }
+            FallbackRevertPolicy::AfterTtlMs(ttl) => {
+                self.runtime
+                    .suppress
+                    .suppress(
+                        &route.route_id,
+                        Duration::from_millis(ttl.max(policy.suppress_ttl_ms)),
+                    )
+                    .await
+            }
+        }
+        self.last_error = Some(error);
+        self.index += 1;
+        self.selected = false;
+        self.fallback = true;
+        Ok(())
     }
 }
 
@@ -250,131 +405,4 @@ async fn sleep_backoff(policy: &LlmFallbackPolicy, attempt: usize) {
     if delay > 0 {
         tokio::time::sleep(Duration::from_millis(delay)).await;
     }
-}
-
-async fn collect_reliable_stream<F>(
-    factory: F,
-    routes: Vec<LlmRoute>,
-    policy: LlmFallbackPolicy,
-    event_sink: Arc<dyn LlmFallbackEventSink>,
-    suppress: Arc<ProfileSuppressRegistry>,
-    req: LlmRequest,
-) -> Vec<Result<LlmStreamEvent, LlmError>>
-where
-    F: LlmDriverFactory + Clone + Send + Sync + 'static,
-{
-    let request_id = req.metadata.request_id.clone();
-    let mut last_error = None;
-
-    'routes: for route_index in 0..routes.len() {
-        let route = &routes[route_index];
-        if suppress.is_suppressed(&route.route_id).await {
-            continue;
-        }
-
-        let driver = match factory.build_driver(route).await {
-            Ok(driver) => driver,
-            Err(error) => return vec![Err(error)],
-        };
-
-        'attempts: for attempt in 1..=policy.max_attempts_per_route {
-            let mut events = Vec::new();
-            let mut phase = LlmStreamPhase::BeforeFirstVisibleEvent;
-            let mut provider_stream = driver.stream(req.clone());
-
-            while let Some(item) = provider_stream.next().await {
-                match item {
-                    Ok(event) => {
-                        phase = next_stream_phase(phase, &event);
-                        events.push(Ok(event));
-                    }
-                    Err(error) => {
-                        if phase != LlmStreamPhase::BeforeFirstVisibleEvent {
-                            events.push(Err(error));
-                            return events;
-                        }
-
-                        let kind = failure_kind(&error);
-                        let credential_rotated = if kind.is_credential_rotatable() {
-                            route
-                                .credential_pool
-                                .as_ref()
-                                .and_then(|pool| pool.rotate_after_failure())
-                                .is_some()
-                        } else {
-                            false
-                        };
-                        record_stream_event(
-                            &event_sink,
-                            provider_metadata_event(
-                                &error,
-                                LlmFallbackEvent::new(
-                                    LlmFallbackEventKind::RouteFailed,
-                                    request_id.clone(),
-                                    route,
-                                    Some(kind.clone()),
-                                    Some(attempt),
-                                    credential_rotated,
-                                )
-                                .with_stream_phase(stream_phase_label(phase)),
-                            ),
-                        )
-                        .await;
-
-                        let can_retry = attempt < policy.max_attempts_per_route
-                            && policy.should_retry_within_route(&kind);
-                        if can_retry {
-                            sleep_backoff(&policy, attempt).await;
-                            last_error = Some(error);
-                            continue 'attempts;
-                        }
-
-                        let should_fallback = policy.should_fallback(&kind);
-                        last_error = Some(error);
-
-                        if should_fallback {
-                            suppress
-                                .suppress(
-                                    &route.route_id,
-                                    Duration::from_millis(policy.suppress_ttl_ms),
-                                )
-                                .await;
-
-                            if let Some(next_route) = routes.get(route_index + 1) {
-                                record_stream_event(
-                                    &event_sink,
-                                    LlmFallbackEvent::new(
-                                        LlmFallbackEventKind::FallbackSelected,
-                                        request_id.clone(),
-                                        next_route,
-                                        None,
-                                        None,
-                                        false,
-                                    )
-                                    .with_stream_phase(stream_phase_label(phase)),
-                                )
-                                .await;
-                            }
-                            continue 'routes;
-                        }
-
-                        return vec![Err(last_error.expect("error just assigned"))];
-                    }
-                }
-            }
-
-            return events;
-        }
-    }
-
-    vec![Err(last_error.unwrap_or_else(|| {
-        LlmError::unsupported("all reliable llm routes are suppressed or unavailable")
-    }))]
-}
-
-async fn record_stream_event(
-    event_sink: &Arc<dyn LlmFallbackEventSink>,
-    event: LlmFallbackEvent,
-) {
-    let _ = event_sink.record(event).await;
 }

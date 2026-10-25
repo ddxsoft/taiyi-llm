@@ -1,7 +1,10 @@
 use std::{
     collections::BTreeMap,
     env, fmt,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
 };
 
 use taiyi_llm_core::{LlmError, LlmFailureKind};
@@ -48,9 +51,17 @@ pub trait CredentialStore: Send + Sync {
     fn resolve(&self, credential_ref: &CredentialRef) -> Result<ProviderCredential, LlmError>;
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct EnvCredentialStore {
     overrides: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for EnvCredentialStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EnvCredentialStore")
+            .field("override_names", &self.overrides.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
 }
 
 impl EnvCredentialStore {
@@ -94,14 +105,14 @@ impl CredentialStore for EnvCredentialStore {
 
 pub struct CredentialPool {
     refs: Vec<CredentialRef>,
-    next: AtomicUsize,
+    next: Arc<AtomicUsize>,
 }
 
 impl Clone for CredentialPool {
     fn clone(&self) -> Self {
         Self {
             refs: self.refs.clone(),
-            next: AtomicUsize::new(self.next.load(Ordering::Relaxed)),
+            next: self.next.clone(),
         }
     }
 }
@@ -119,7 +130,7 @@ impl CredentialPool {
     pub fn new(refs: Vec<CredentialRef>) -> Self {
         Self {
             refs,
-            next: AtomicUsize::new(0),
+            next: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -140,12 +151,29 @@ impl CredentialPool {
         self.refs.get(index).cloned()
     }
 
+    /// Consumes the next reference after a failure. Before any issuance, assumes
+    /// the first reference failed and selects the second. Clones share issuance.
     pub fn rotate_after_failure(&self) -> Option<CredentialRef> {
         if self.refs.is_empty() {
             return None;
         }
 
-        let index = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1) % self.refs.len();
+        let previous = self
+            .next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(if n == 0 { 2 } else { n.wrapping_add(1) })
+            })
+            .expect("update always succeeds");
+        let index = if previous == 0 { 1 } else { previous } % self.refs.len();
         self.refs.get(index).cloned()
+    }
+    pub(crate) fn next_different(&self, current: &CredentialRef) -> Option<CredentialRef> {
+        for _ in 0..self.refs.len() {
+            let candidate = self.next_ref()?;
+            if &candidate != current {
+                return Some(candidate);
+            }
+        }
+        None
     }
 }

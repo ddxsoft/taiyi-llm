@@ -139,21 +139,19 @@ fn assert_ok_events(events: Vec<Result<LlmStreamEvent, LlmError>>, expected: Vec
 
 #[tokio::test]
 async fn stream_retries_same_route_before_first_visible_event() {
-    let driver = ReliableLlmDriverBuilder::new(
-        PlannedStreamFactory::default().with_route(
-            "primary",
+    let driver = ReliableLlmDriverBuilder::new(PlannedStreamFactory::default().with_route(
+        "primary",
+        vec![
+            vec![Err(provider_error(LlmFailureKind::Transient))],
             vec![
-                vec![Err(provider_error(LlmFailureKind::Transient))],
-                vec![
-                    Ok(LlmStreamEvent::MessageStart),
-                    Ok(LlmStreamEvent::TextDelta("ok".to_string())),
-                    Ok(LlmStreamEvent::MessageEnd {
-                        finish_reason: None,
-                    }),
-                ],
+                Ok(LlmStreamEvent::MessageStart),
+                Ok(LlmStreamEvent::TextDelta("ok".to_string())),
+                Ok(LlmStreamEvent::MessageEnd {
+                    finish_reason: None,
+                }),
             ],
-        ),
-    )
+        ],
+    ))
     .routes(vec![LlmRoute::new("primary", "static", "test")])
     .policy(test_policy())
     .build()
@@ -169,7 +167,7 @@ async fn stream_retries_same_route_before_first_visible_event() {
             LlmStreamEvent::MessageEnd {
                 finish_reason: None,
             },
-        ]
+        ],
     );
 }
 
@@ -210,7 +208,7 @@ async fn stream_falls_back_before_first_visible_event() {
             LlmStreamEvent::MessageEnd {
                 finish_reason: None,
             },
-        ]
+        ],
     );
 }
 

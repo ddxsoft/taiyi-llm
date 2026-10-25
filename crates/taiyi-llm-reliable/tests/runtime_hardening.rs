@@ -1,0 +1,401 @@
+use futures_util::{stream, Stream, StreamExt};
+use std::{
+    pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use taiyi_llm_core::*;
+use taiyi_llm_reliable::*;
+
+fn request() -> LlmRequest {
+    LlmRequest {
+        messages: vec![],
+        system: None,
+        tools: vec![],
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        metadata: Default::default(),
+    }
+}
+fn response() -> LlmResponse {
+    LlmResponse {
+        message: LlmAssistantMessage {
+            content: vec![],
+            tool_calls: vec![],
+        },
+        usage: None,
+        finish_reason: None,
+        raw_provider_response: None,
+    }
+}
+fn error(kind: LlmFailureKind) -> LlmError {
+    LlmError::provider(kind, None, None, None, None, None)
+}
+fn refs() -> CredentialPool {
+    CredentialPool::new(vec![
+        CredentialRef::Env { name: "A".into() },
+        CredentialRef::Env { name: "B".into() },
+    ])
+}
+fn policy() -> LlmFallbackPolicy {
+    LlmFallbackPolicy {
+        base_backoff_ms: 0,
+        max_backoff_ms: 0,
+        suppress_ttl_ms: 1,
+        ..Default::default()
+    }
+}
+#[derive(Clone)]
+enum Mode {
+    Credential(LlmFailureKind),
+    Missing,
+    Cancel,
+    Transient,
+    Gate(Arc<tokio::sync::Notify>, Arc<AtomicUsize>),
+    Partial,
+    Empty,
+}
+#[derive(Clone)]
+struct Factory {
+    mode: Mode,
+    log: Arc<Mutex<Vec<(String, Option<CredentialRef>)>>>,
+    calls: Arc<AtomicUsize>,
+}
+impl Factory {
+    fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            log: Default::default(),
+            calls: Default::default(),
+        }
+    }
+}
+struct Driver {
+    mode: Mode,
+    primary: bool,
+    credential: Option<CredentialRef>,
+    calls: Arc<AtomicUsize>,
+}
+#[async_trait::async_trait]
+impl LlmDriverFactory for Factory {
+    async fn build_driver(&self, route: &LlmRoute) -> Result<Arc<dyn LlmDriver>, LlmError> {
+        // Exactly how both real host factories resolve the route's reference.
+        let credential = route
+            .credential_pool
+            .as_ref()
+            .and_then(CredentialPool::next_ref);
+        self.log
+            .lock()
+            .unwrap()
+            .push((route.route_id.clone(), credential.clone()));
+        if route.route_id == "p" && matches!(self.mode, Mode::Missing) {
+            return Err(error(LlmFailureKind::AuthMissing));
+        }
+        Ok(Arc::new(Driver {
+            mode: self.mode.clone(),
+            primary: route.route_id == "p",
+            credential,
+            calls: self.calls.clone(),
+        }))
+    }
+}
+impl Driver {
+    fn outcome(&self) -> Result<LlmResponse, LlmError> {
+        if !self.primary {
+            return Ok(response());
+        }
+        match &self.mode {
+            Mode::Credential(kind)
+                if self.credential != Some(CredentialRef::Env { name: "B".into() }) =>
+            {
+                Err(error(kind.clone()))
+            }
+            Mode::Cancel => Err(LlmError::Cancelled {
+                message: "cancelled".into(),
+            }),
+            Mode::Transient if self.calls.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Err(error(LlmFailureKind::Transient))
+            }
+            _ => Ok(response()),
+        }
+    }
+}
+struct DropGuard(Arc<AtomicUsize>);
+impl Drop for DropGuard {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+#[async_trait::async_trait]
+impl LlmDriver for Driver {
+    async fn complete(&self, _: LlmRequest) -> Result<LlmResponse, LlmError> {
+        self.outcome()
+    }
+    fn stream(
+        &self,
+        _: LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send>> {
+        if self.primary {
+            match &self.mode {
+                Mode::Gate(notify, dropped) => {
+                    let notify = notify.clone();
+                    let guard = DropGuard(dropped.clone());
+                    return Box::pin(
+                        stream::once(async { Ok(LlmStreamEvent::MessageStart) }).chain(
+                            stream::once(async move {
+                                let _guard = guard;
+                                notify.notified().await;
+                                Ok(LlmStreamEvent::MessageEnd {
+                                    finish_reason: None,
+                                })
+                            }),
+                        ),
+                    );
+                }
+                Mode::Partial => {
+                    return Box::pin(stream::iter(vec![
+                        Ok(LlmStreamEvent::MessageStart),
+                        Err(error(LlmFailureKind::Transient)),
+                    ]))
+                }
+                Mode::Empty => return Box::pin(stream::empty()),
+                _ => {}
+            }
+        }
+        match self.outcome() {
+            Ok(_) => Box::pin(stream::iter(vec![
+                Ok(LlmStreamEvent::MessageStart),
+                Ok(LlmStreamEvent::MessageEnd {
+                    finish_reason: None,
+                }),
+            ])),
+            Err(e) => Box::pin(stream::once(async { Err(e) })),
+        }
+    }
+}
+fn routes() -> Vec<LlmRoute> {
+    vec![
+        LlmRoute::new("p", "p", "m").with_credential_pool(refs()),
+        LlmRoute::new("q", "q", "m"),
+    ]
+}
+
+#[tokio::test]
+async fn reliable_yields_before_upstream_end_and_drop_releases_stream() {
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let factory = Factory::new(Mode::Gate(
+        Arc::new(tokio::sync::Notify::new()),
+        dropped.clone(),
+    ));
+    let driver = ReliableLlmDriverBuilder::new(factory)
+        .routes(routes())
+        .policy(policy())
+        .build()
+        .unwrap();
+    let mut events = driver.stream(request());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), events.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        LlmStreamEvent::MessageStart
+    );
+    drop(events);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn credentials_are_actually_changed_on_auth_and_rate_limit() {
+    for kind in [
+        LlmFailureKind::AuthRejected,
+        LlmFailureKind::RateLimited {
+            retry_after_ms: None,
+        },
+    ] {
+        for streaming in [false, true] {
+            let factory = Factory::new(Mode::Credential(kind.clone()));
+            let log = factory.log.clone();
+            let sink = Arc::new(RecordingFallbackEventSink::default());
+            let driver = ReliableLlmDriverBuilder::new(factory)
+                .routes(routes())
+                .policy(policy())
+                .event_sink(sink.clone())
+                .build()
+                .unwrap();
+            if streaming {
+                assert!(driver
+                    .stream(request())
+                    .collect::<Vec<_>>()
+                    .await
+                    .iter()
+                    .all(Result::is_ok));
+            } else {
+                driver.complete(request()).await.unwrap();
+            }
+            let issued = log.lock().unwrap();
+            assert_eq!(issued.len(), 2);
+            assert!(issued.iter().all(|(r, _)| r == "p"), "{issued:?}");
+            assert_eq!(issued[0].1, Some(CredentialRef::Env { name: "A".into() }));
+            assert_eq!(issued[1].1, Some(CredentialRef::Env { name: "B".into() }));
+            assert!(sink.events()[0].credential_rotated);
+        }
+    }
+}
+
+#[tokio::test]
+async fn transient_retries_preserve_credential_and_factory_errors_fallback() {
+    for streaming in [false, true] {
+        for missing in [false, true] {
+            let factory = Factory::new(if missing {
+                Mode::Missing
+            } else {
+                Mode::Transient
+            });
+            let log = factory.log.clone();
+            let driver = ReliableLlmDriverBuilder::new(factory)
+                .routes(routes())
+                .policy(policy())
+                .build()
+                .unwrap();
+            if streaming {
+                assert!(driver
+                    .stream(request())
+                    .collect::<Vec<_>>()
+                    .await
+                    .iter()
+                    .all(Result::is_ok));
+            } else {
+                driver.complete(request()).await.unwrap();
+            }
+            let log = log.lock().unwrap();
+            if missing {
+                assert_eq!(log.last().unwrap().0, "q");
+            } else {
+                assert!(log
+                    .iter()
+                    .all(|(_, r)| *r == Some(CredentialRef::Env { name: "A".into() })));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelled_never_falls_back_or_suppresses_or_emits_failure() {
+    for streaming in [false, true] {
+        for pre_cancelled in [false, true] {
+            let factory = Factory::new(Mode::Cancel);
+            let log = factory.log.clone();
+            let sink = Arc::new(RecordingFallbackEventSink::default());
+            let suppress = Arc::new(ProfileSuppressRegistry::default());
+            let driver = ReliableLlmDriverBuilder::new(factory)
+                .routes(routes())
+                .policy(policy())
+                .event_sink(sink.clone())
+                .suppress_registry(suppress.clone())
+                .build()
+                .unwrap();
+            let mut req = request();
+            if pre_cancelled {
+                req.metadata.cancellation = Some(LlmCancellation { reason: None });
+            }
+            if streaming {
+                let events = driver.stream(req).collect::<Vec<_>>().await;
+                assert!(matches!(
+                    events.as_slice(),
+                    [Err(LlmError::Cancelled { .. })]
+                ));
+            } else {
+                assert!(matches!(
+                    driver.complete(req).await,
+                    Err(LlmError::Cancelled { .. })
+                ));
+            }
+            assert!(sink.events().is_empty());
+            assert!(!suppress.is_suppressed("p").await);
+            assert_eq!(log.lock().unwrap().len(), usize::from(!pre_cancelled));
+        }
+    }
+}
+
+#[tokio::test]
+async fn partial_failure_does_not_replay_and_empty_stream_fails_over() {
+    for partial in [true, false] {
+        let factory = Factory::new(if partial { Mode::Partial } else { Mode::Empty });
+        let log = factory.log.clone();
+        let driver = ReliableLlmDriverBuilder::new(factory)
+            .routes(routes())
+            .policy(policy())
+            .build()
+            .unwrap();
+        let events = driver.stream(request()).collect::<Vec<_>>().await;
+        if partial {
+            assert!(events[0].is_ok());
+            assert!(events[1].is_err());
+            assert_eq!(log.lock().unwrap().len(), 1);
+        } else {
+            assert!(events.iter().all(Result::is_ok));
+            assert_eq!(log.lock().unwrap().last().unwrap().0, "q");
+        }
+    }
+}
+
+#[tokio::test]
+async fn recovery_respects_manual_and_revert_ttl() {
+    for manual in [true, false] {
+        let factory = Factory::new(Mode::Missing);
+        let registry = Arc::new(ProfileSuppressRegistry::default());
+        let mut p = policy();
+        p.revert_policy = if manual {
+            FallbackRevertPolicy::ManualOnly
+        } else {
+            FallbackRevertPolicy::AfterTtlMs(100)
+        };
+        let driver = ReliableLlmDriverBuilder::new(factory)
+            .routes(routes())
+            .policy(p)
+            .suppress_registry(registry.clone())
+            .build()
+            .unwrap();
+        driver.complete(request()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(registry.is_suppressed("p").await);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(registry.is_suppressed("p").await, manual);
+        registry.clear("p").await;
+        assert!(!registry.is_suppressed("p").await);
+    }
+}
+
+#[test]
+fn shared_pool_rotation_and_debug_and_zero_attempts() {
+    let pool = refs();
+    let clone = pool.clone();
+    assert_eq!(
+        pool.next_ref(),
+        Some(CredentialRef::Env { name: "A".into() })
+    );
+    assert_eq!(
+        clone.next_ref(),
+        Some(CredentialRef::Env { name: "B".into() })
+    );
+    let pool = refs();
+    pool.next_ref();
+    assert_eq!(
+        pool.rotate_after_failure(),
+        Some(CredentialRef::Env { name: "B".into() })
+    );
+    let store = EnvCredentialStore::from_map([("K".into(), "secret-value".into())].into());
+    assert!(!format!("{store:?}").contains("secret-value"));
+    let mut p = policy();
+    p.max_attempts_per_route = 0;
+    assert!(ReliableLlmDriverBuilder::new(Factory::new(Mode::Missing))
+        .routes(routes())
+        .policy(p)
+        .build()
+        .is_err());
+}

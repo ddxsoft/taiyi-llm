@@ -487,7 +487,7 @@ async fn rate_limit_rotates_credential_before_retry() {
 }
 
 #[tokio::test]
-async fn auth_rejected_rotates_credential_and_falls_back() {
+async fn auth_rejected_with_single_credential_falls_back_without_rotation() {
     let sink = Arc::new(RecordingFallbackEventSink::default());
     let route =
         LlmRoute::new("primary", "static", "test").with_credential_pool(CredentialPool::new(vec![
@@ -516,7 +516,7 @@ async fn auth_rejected_rotates_credential_and_falls_back() {
     );
 
     let events = sink.events();
-    assert!(events.iter().any(|event| event.credential_rotated));
+    assert!(events.iter().all(|event| !event.credential_rotated));
     assert!(!format!("{events:?}").contains("sk-primary-only"));
 }
 

@@ -4,7 +4,7 @@ use tokio::{sync::Mutex, time::Instant};
 
 #[derive(Debug, Default)]
 pub struct ProfileSuppressRegistry {
-    suppressed_until: Mutex<BTreeMap<String, Instant>>,
+    suppressed_until: Mutex<BTreeMap<String, Option<Instant>>>,
 }
 
 impl ProfileSuppressRegistry {
@@ -12,7 +12,15 @@ impl ProfileSuppressRegistry {
         self.suppressed_until
             .lock()
             .await
-            .insert(route_id.into(), Instant::now() + ttl);
+            .insert(route_id.into(), Some(Instant::now() + ttl));
+    }
+
+    /// Suppresses until explicitly cleared, independent of time.
+    pub async fn suppress_manual(&self, route_id: impl Into<String>) {
+        self.suppressed_until
+            .lock()
+            .await
+            .insert(route_id.into(), None);
     }
 
     pub async fn is_suppressed(&self, route_id: &str) -> bool {
@@ -20,7 +28,8 @@ impl ProfileSuppressRegistry {
         let mut suppressed_until = self.suppressed_until.lock().await;
 
         match suppressed_until.get(route_id).copied() {
-            Some(expires_at) if expires_at > now => true,
+            Some(None) => true,
+            Some(Some(expires_at)) if expires_at > now => true,
             Some(_) => {
                 suppressed_until.remove(route_id);
                 false
