@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{
-    LlmCapabilities, LlmProviderConfig, LlmProviderCredentialConfig, LlmRuntimeConfig,
-};
+use crate::{LlmCapabilities, LlmProviderConfig, LlmProviderCredentialConfig, LlmRuntimeConfig};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RuntimeConfigError {
@@ -10,10 +8,13 @@ pub enum RuntimeConfigError {
     DuplicateProviderId { provider_id: String },
     #[error("duplicate profile id: {profile_id}")]
     DuplicateProfileId { profile_id: String },
-    #[error("profile {profile_id} has empty fallback chain")]
+    #[error("profile {profile_id} has no executable fallback attempts (empty routes or zero max_attempts_per_route)")]
     EmptyFallbackChain { profile_id: String },
     #[error("profile {profile_id} has duplicate route id: {route_id}")]
-    DuplicateRouteId { profile_id: String, route_id: String },
+    DuplicateRouteId {
+        profile_id: String,
+        route_id: String,
+    },
     #[error("profile {profile_id} route {route_id} references unknown provider {provider_id}")]
     UnknownProviderId {
         profile_id: String,
@@ -166,7 +167,9 @@ fn validate_profiles(
     }
 
     for profile in &config.profiles {
-        if profile.routes.is_empty() {
+        // Preserve the public error enum: zero attempts makes the chain
+        // unexecutable just as an empty route list does.
+        if profile.routes.is_empty() || profile.fallback_policy.max_attempts_per_route == Some(0) {
             return Err(RuntimeConfigError::EmptyFallbackChain {
                 profile_id: profile.id.clone(),
             });
@@ -281,7 +284,11 @@ fn validate_capabilities(
 ) -> Result<(), RuntimeConfigError> {
     let checks = [
         ("text", required.text, supported.text),
-        ("tool_calling", required.tool_calling, supported.tool_calling),
+        (
+            "tool_calling",
+            required.tool_calling,
+            supported.tool_calling,
+        ),
         ("json_object", required.json_object, supported.json_object),
         ("streaming", required.streaming, supported.streaming),
         ("vision", required.vision, supported.vision),

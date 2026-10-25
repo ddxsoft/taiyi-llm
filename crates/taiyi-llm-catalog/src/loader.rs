@@ -9,9 +9,7 @@ pub fn parse_model_catalog_json(input: &str) -> Result<ModelCatalog, CatalogErro
     Ok(serde_json::from_str(input)?)
 }
 
-pub fn load_model_catalog_json_file(
-    path: impl AsRef<Path>,
-) -> Result<ModelCatalog, CatalogError> {
+pub fn load_model_catalog_json_file(path: impl AsRef<Path>) -> Result<ModelCatalog, CatalogError> {
     let path = path.as_ref();
     let input = read_catalog_file(path)?;
     parse_model_catalog_json(&input)

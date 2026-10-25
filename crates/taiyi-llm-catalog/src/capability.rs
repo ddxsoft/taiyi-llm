@@ -67,9 +67,9 @@ pub fn validate_model_capabilities(
                     context_window_tokens,
                 });
             }
-            None => reasons.push(UnsupportedCapabilityReason::ContextWindowUnknown {
-                requested_tokens,
-            }),
+            None => {
+                reasons.push(UnsupportedCapabilityReason::ContextWindowUnknown { requested_tokens })
+            }
             _ => {}
         }
     }

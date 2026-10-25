@@ -108,6 +108,23 @@ pub fn select_catalog_routes(
     }
 
     if request.order_by_estimated_cost {
+        let mut currency: Option<&str> = None;
+        for cost in supported
+            .iter()
+            .filter_map(|candidate| candidate.estimated_cost.as_ref())
+        {
+            if let Some(first) = currency {
+                if first != cost.currency {
+                    return Err(crate::CostEstimationError::MixedCurrency {
+                        input_currency: first.to_string(),
+                        output_currency: cost.currency.clone(),
+                    }
+                    .into());
+                }
+            } else {
+                currency = Some(&cost.currency);
+            }
+        }
         supported.sort_by(
             |left, right| match (&left.estimated_cost, &right.estimated_cost) {
                 (Some(left_cost), Some(right_cost)) => left_cost

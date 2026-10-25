@@ -14,13 +14,11 @@ fn openai_model() -> taiyi_llm_catalog::ModelCatalogEntry {
 }
 
 fn ollama_model() -> taiyi_llm_catalog::ModelCatalogEntry {
-    parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/ollama_static.json"
-    ))
-    .unwrap()
-    .model("ollama", "llama3.1")
-    .unwrap()
-    .clone()
+    parse_model_catalog_json(include_str!("../../../examples/catalog/ollama_static.json"))
+        .unwrap()
+        .model("ollama", "llama3.1")
+        .unwrap()
+        .clone()
 }
 
 #[test]
@@ -62,13 +60,11 @@ fn rejects_required_tools_when_model_does_not_support_tools() {
 
 #[test]
 fn rejects_required_json_mode_when_model_does_not_support_json_mode() {
-    let model = parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/anthropic.json"
-    ))
-    .unwrap()
-    .model("anthropic", "claude-3-5-sonnet-latest")
-    .unwrap()
-    .clone();
+    let model = parse_model_catalog_json(include_str!("../../../examples/catalog/anthropic.json"))
+        .unwrap()
+        .model("anthropic", "claude-3-5-sonnet-latest")
+        .unwrap()
+        .clone();
 
     let validation = validate_model_capabilities(
         &model,
@@ -146,13 +142,11 @@ fn rejects_estimated_context_when_model_window_is_unknown() {
 
 #[test]
 fn accepts_image_input_when_model_supports_image_modality() {
-    let model = parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/anthropic.json"
-    ))
-    .unwrap()
-    .model("anthropic", "claude-3-5-sonnet-latest")
-    .unwrap()
-    .clone();
+    let model = parse_model_catalog_json(include_str!("../../../examples/catalog/anthropic.json"))
+        .unwrap()
+        .model("anthropic", "claude-3-5-sonnet-latest")
+        .unwrap()
+        .clone();
 
     let validation = validate_model_capabilities(
         &model,
@@ -213,13 +207,12 @@ fn rejects_missing_output_modality() {
 
 #[test]
 fn fixture_flags_expose_vision_image_audio_and_file_capabilities() {
-    let anthropic = parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/anthropic.json"
-    ))
-    .unwrap()
-    .model("anthropic", "claude-3-5-sonnet-latest")
-    .unwrap()
-    .clone();
+    let anthropic =
+        parse_model_catalog_json(include_str!("../../../examples/catalog/anthropic.json"))
+            .unwrap()
+            .model("anthropic", "claude-3-5-sonnet-latest")
+            .unwrap()
+            .clone();
     let openai = openai_model();
     let ollama = ollama_model();
 

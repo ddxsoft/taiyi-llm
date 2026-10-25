@@ -238,7 +238,9 @@ fn duplicate_route_ids_inside_profile_fail() {
 #[test]
 fn unknown_fallback_profile_reference_fails() {
     let mut profile = profile("default", "openai-primary");
-    profile.fallback_profile_ids.push("missing-profile".to_string());
+    profile
+        .fallback_profile_ids
+        .push("missing-profile".to_string());
     let config = LlmRuntimeConfig {
         providers: vec![provider("openai-primary")],
         profiles: vec![profile],
@@ -253,9 +255,13 @@ fn unknown_fallback_profile_reference_fails() {
 #[test]
 fn cyclic_profile_fallback_references_fail() {
     let mut default_profile = profile("default", "openai-primary");
-    default_profile.fallback_profile_ids.push("backup".to_string());
+    default_profile
+        .fallback_profile_ids
+        .push("backup".to_string());
     let mut backup_profile = profile("backup", "openai-primary");
-    backup_profile.fallback_profile_ids.push("default".to_string());
+    backup_profile
+        .fallback_profile_ids
+        .push("default".to_string());
     let config = LlmRuntimeConfig {
         providers: vec![provider("openai-primary")],
         profiles: vec![default_profile, backup_profile],

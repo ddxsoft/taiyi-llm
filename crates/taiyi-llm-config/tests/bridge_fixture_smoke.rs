@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use taiyi_llm_core::{LlmError, LlmRequest, LlmResponse, LlmStreamEvent};
 use taiyi_llm_config::{validate_runtime_config, LlmRuntimeConfig};
+use taiyi_llm_core::{LlmError, LlmRequest, LlmResponse, LlmStreamEvent};
 use taiyi_llm_reliable::LlmFallbackEvent;
 
 fn read_fixture(parts: &[&str]) -> String {
@@ -172,7 +172,10 @@ fn host_fallback_event_projection_fixture_deserializes_for_persistence_sink() {
 
     let expected_request_id = format!("{}-model-run-req-1", concat!("agent", "os"));
 
-    assert_eq!(event.request_id.as_deref(), Some(expected_request_id.as_str()));
+    assert_eq!(
+        event.request_id.as_deref(),
+        Some(expected_request_id.as_str())
+    );
     assert_eq!(event.route_id, "orchestrator-primary");
     assert_eq!(event.provider_id, "openai-primary");
     assert!(event.failure_kind.is_some());
@@ -296,10 +299,7 @@ fn zen_agent_stream_error_projection_fixture_deserializes_without_secrets() {
     let error: LlmError = serde_json::from_value(value["error"].clone()).unwrap();
     let serialized = serde_json::to_string(&value).unwrap();
 
-    assert_eq!(
-        value["stream_phase"].as_str(),
-        Some("after_visible_event")
-    );
+    assert_eq!(value["stream_phase"].as_str(), Some("after_visible_event"));
     assert!(format!("{error:?}").contains("Transient"));
     assert!(!serialized.contains("sk-"));
     assert!(!serialized.contains("Bearer "));

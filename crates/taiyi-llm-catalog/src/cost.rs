@@ -66,12 +66,11 @@ pub fn estimate_model_cost(
         .ok_or(CostEstimationError::MissingUsageTokens {
             field: "input_tokens",
         })?;
-    let output_tokens =
-        usage
-            .output_tokens
-            .ok_or(CostEstimationError::MissingUsageTokens {
-                field: "output_tokens",
-            })?;
+    let output_tokens = usage
+        .output_tokens
+        .ok_or(CostEstimationError::MissingUsageTokens {
+            field: "output_tokens",
+        })?;
     let input_price =
         cost.input_token_price
             .as_ref()

@@ -24,10 +24,8 @@ fn loads_catalog_json_file() {
 
 #[test]
 fn parses_anthropic_fixture() {
-    let catalog = parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/anthropic.json"
-    ))
-    .unwrap();
+    let catalog =
+        parse_model_catalog_json(include_str!("../../../examples/catalog/anthropic.json")).unwrap();
 
     assert_eq!(catalog.providers[0].provider_kind, ProviderKind::Anthropic);
     assert!(!catalog.providers[0].models.is_empty());
@@ -35,10 +33,9 @@ fn parses_anthropic_fixture() {
 
 #[test]
 fn parses_ollama_static_fixture() {
-    let catalog = parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/ollama_static.json"
-    ))
-    .unwrap();
+    let catalog =
+        parse_model_catalog_json(include_str!("../../../examples/catalog/ollama_static.json"))
+            .unwrap();
 
     assert_eq!(catalog.providers[0].provider_kind, ProviderKind::Ollama);
     assert!(!catalog.providers[0].models.is_empty());

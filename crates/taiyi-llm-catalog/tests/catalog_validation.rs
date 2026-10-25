@@ -73,7 +73,9 @@ fn rejects_empty_provider_id() {
 
     let error = validate_model_catalog(&catalog).unwrap_err();
 
-    assert!(matches!(error, CatalogError::MissingRequiredField { ref field } if *field == "provider_id"));
+    assert!(
+        matches!(error, CatalogError::MissingRequiredField { ref field } if *field == "provider_id")
+    );
 }
 
 #[test]

@@ -6,6 +6,48 @@ use taiyi_llm_catalog::{
 use taiyi_llm_reliable::LlmRoute;
 
 #[test]
+fn mixed_currency_cost_ordering_is_rejected_but_explicit_order_is_preserved() {
+    let mut catalog = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+    let other = parse_model_catalog_json(
+        &include_str!("../../../examples/catalog/anthropic.json").replace("USD", "CNY"),
+    )
+    .unwrap();
+    catalog.providers.extend(other.providers);
+    let mut request = RouteSelectionRequest {
+        routes: vec![
+            LlmRoute::new("first", "anthropic", "claude-3-5-sonnet-latest"),
+            LlmRoute::new("second", "openai", "gpt-4o-mini"),
+        ],
+        requirement: CapabilityRequirement::default(),
+        usage: Some(taiyi_llm_core::LlmUsage {
+            input_tokens: Some(1000),
+            output_tokens: Some(1000),
+            total_tokens: Some(2000),
+        }),
+        order_by_estimated_cost: false,
+    };
+    let selection = select_catalog_routes(&catalog, request.clone()).unwrap();
+    assert_eq!(
+        selection
+            .supported
+            .iter()
+            .map(|r| r.route.route_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["first", "second"]
+    );
+    request.order_by_estimated_cost = true;
+    assert!(matches!(
+        select_catalog_routes(&catalog, request),
+        Err(taiyi_llm_catalog::RouteSelectionError::Cost(
+            taiyi_llm_catalog::CostEstimationError::MixedCurrency { .. }
+        ))
+    ));
+}
+
+#[test]
 fn route_selection_api_types_are_public() {
     let route = LlmRoute::new("primary", "openai", "gpt-4o-mini");
     let request = RouteSelectionRequest {
@@ -58,10 +100,9 @@ fn records_unknown_model_as_rejected_route_without_stopping_selection() {
 
 #[test]
 fn filters_routes_that_do_not_support_required_capabilities() {
-    let catalog = parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/ollama_static.json"
-    ))
-    .unwrap();
+    let catalog =
+        parse_model_catalog_json(include_str!("../../../examples/catalog/ollama_static.json"))
+            .unwrap();
     let request = RouteSelectionRequest {
         routes: vec![LlmRoute::new("local", "ollama", "llama3.1")],
         requirement: CapabilityRequirement {
@@ -97,10 +138,8 @@ fn orders_supported_routes_by_estimated_total_cost_when_requested() {
         "../../../examples/catalog/openai_compatible.json"
     ))
     .unwrap();
-    let anthropic = parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/anthropic.json"
-    ))
-    .unwrap();
+    let anthropic =
+        parse_model_catalog_json(include_str!("../../../examples/catalog/anthropic.json")).unwrap();
     openai.providers.extend(anthropic.providers);
 
     let request = RouteSelectionRequest {
@@ -126,24 +165,25 @@ fn orders_supported_routes_by_estimated_total_cost_when_requested() {
     assert_eq!(selection.supported.len(), 2);
     assert_eq!(selection.supported[0].route.route_id, "cheap");
     assert_eq!(selection.supported[1].route.route_id, "expensive");
-    assert!(selection.supported[0]
-        .estimated_cost
-        .as_ref()
-        .unwrap()
-        .total_cost_microunits
-        < selection.supported[1]
+    assert!(
+        selection.supported[0]
             .estimated_cost
             .as_ref()
             .unwrap()
-            .total_cost_microunits);
+            .total_cost_microunits
+            < selection.supported[1]
+                .estimated_cost
+                .as_ref()
+                .unwrap()
+                .total_cost_microunits
+    );
 }
 
 #[test]
 fn keeps_supported_route_without_price_metadata_when_cost_ordering_is_enabled() {
-    let catalog = parse_model_catalog_json(include_str!(
-        "../../../examples/catalog/ollama_static.json"
-    ))
-    .unwrap();
+    let catalog =
+        parse_model_catalog_json(include_str!("../../../examples/catalog/ollama_static.json"))
+            .unwrap();
     let request = RouteSelectionRequest {
         routes: vec![LlmRoute::new("local", "ollama", "llama3.1")],
         requirement: CapabilityRequirement {

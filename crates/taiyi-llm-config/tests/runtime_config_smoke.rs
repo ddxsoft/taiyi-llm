@@ -5,6 +5,19 @@ use taiyi_llm_config::{
 };
 use taiyi_llm_reliable::{CredentialPool, CredentialRef, FallbackRevertPolicy, LlmFallbackPolicy};
 
+#[test]
+fn zero_attempt_profile_is_not_executable() {
+    let mut profile = profile_config("main", "p");
+    profile.fallback_policy.max_attempts_per_route = Some(0);
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider_config("p")],
+        profiles: vec![profile],
+    };
+    assert!(validate_runtime_config(&config).is_err());
+    config.profiles[0].fallback_policy.max_attempts_per_route = Some(1);
+    validate_runtime_config(&config).unwrap();
+}
+
 fn provider_config(id: &str) -> LlmProviderConfig {
     LlmProviderConfig {
         id: id.to_string(),
@@ -166,9 +179,7 @@ fn provider_option_allowlist_rejects_scope_creep_and_invalid_keys() {
             providers: vec![provider_config("openai-primary")],
             profiles: vec![profile_config("default", "openai-primary")],
         };
-        config.providers[0]
-            .defaults
-            .provider_option_allowlist = vec![invalid_key.to_string()];
+        config.providers[0].defaults.provider_option_allowlist = vec![invalid_key.to_string()];
 
         assert_eq!(
             validate_runtime_config(&config),
