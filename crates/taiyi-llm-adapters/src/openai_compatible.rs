@@ -4,7 +4,7 @@ use futures_core::Stream;
 use futures_util::{stream, StreamExt};
 use taiyi_llm_core::{LlmError, LlmStreamEvent};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenAiCompatibleDriverConfig {
     pub provider_id: String,
     pub base_url: String,
@@ -20,22 +20,22 @@ pub struct OpenAiCompatibleDriver {
     client: reqwest::Client,
 }
 
+impl std::fmt::Debug for OpenAiCompatibleDriverConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiCompatibleDriverConfig")
+            .field("provider_id", &self.provider_id)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("timeout_ms", &self.timeout_ms)
+            .field("response_excerpt_chars", &self.response_excerpt_chars)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for OpenAiCompatibleDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OpenAiCompatibleDriver")
-            .field("provider_id", &self.config.provider_id)
-            .field("base_url", &self.config.base_url)
-            .field("model", &self.config.model)
-            .field(
-                "api_key",
-                &self.config.api_key.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("timeout_ms", &self.config.timeout_ms)
-            .field(
-                "response_excerpt_chars",
-                &self.config.response_excerpt_chars,
-            )
-            .finish_non_exhaustive()
+        self.config.fmt(f)
     }
 }
 
@@ -56,6 +56,11 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
         &self,
         req: taiyi_llm_core::LlmRequest,
     ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
+        crate::sse::validate_request(&req)?;
+        let timeout = req
+            .metadata
+            .timeout_override_ms
+            .unwrap_or(self.config.timeout_ms);
         let url = format!(
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
@@ -68,6 +73,7 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
         }
 
         let response = request
+            .timeout(Duration::from_millis(timeout))
             .send()
             .await
             .map_err(|err| taiyi_llm_core::LlmError::Provider {
@@ -129,17 +135,18 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
                     self.config.response_excerpt_chars,
                 )),
                 retry_after_ms: None,
-                source: Some(Box::new(err)),
+                source: Some(crate::sse::safe_json_error(err)),
             }
         })?;
 
-        Ok(body.into_llm_response(
+        body.into_llm_response(
             self.config.provider_id.clone(),
+            self.config.model.clone(),
             crate::error_classification::bounded_body_excerpt(
                 &response_text,
                 self.config.response_excerpt_chars,
             ),
-        ))
+        )
     }
 
     fn stream(
@@ -247,6 +254,13 @@ impl OpenAiCompatibleDriver {
         self,
         req: taiyi_llm_core::LlmRequest,
     ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        if let Err(err) = crate::sse::validate_request(&req) {
+            return Box::pin(stream::once(async move { Err(err) }));
+        }
+        let timeout = req
+            .metadata
+            .timeout_override_ms
+            .unwrap_or(self.config.timeout_ms);
         let url = format!(
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
@@ -258,7 +272,7 @@ impl OpenAiCompatibleDriver {
             request = request.bearer_auth(api_key);
         }
 
-        match request.send().await {
+        match request.timeout(Duration::from_millis(timeout)).send().await {
             Ok(response) => self.stream_from_response(response).await,
             Err(err) => Box::pin(stream::once(async move {
                 Err(taiyi_llm_core::LlmError::Provider {
@@ -284,6 +298,14 @@ impl OpenAiCompatibleDriver {
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
+        if status.is_success() {
+            let cx = crate::sse::Context {
+                provider: self.config.provider_id,
+                model: self.config.model,
+                excerpt: self.config.response_excerpt_chars,
+            };
+            return crate::sse::response_stream(response, OpenAiParser::default(), cx);
+        }
         let response_text = match response.text().await {
             Ok(text) => text,
             Err(err) => {
@@ -321,12 +343,7 @@ impl OpenAiCompatibleDriver {
             return Box::pin(stream::once(async move { Err(err) }));
         }
 
-        Box::pin(stream::iter(parse_openai_stream_events(
-            &response_text,
-            &self.config.provider_id,
-            &self.config.model,
-            self.config.response_excerpt_chars,
-        )))
+        unreachable!("successful responses return the incremental stream above")
     }
 }
 
@@ -412,8 +429,9 @@ impl OpenAiChatResponse {
     fn into_llm_response(
         self,
         provider_id: String,
+        model: String,
         body_excerpt: String,
-    ) -> taiyi_llm_core::LlmResponse {
+    ) -> Result<taiyi_llm_core::LlmResponse, LlmError> {
         let choice = self.choices.into_iter().next();
         let content = choice
             .as_ref()
@@ -430,14 +448,23 @@ impl OpenAiChatResponse {
                     .tool_calls
                     .iter()
                     .map(openai_response_tool_call)
-                    .collect()
+                    .collect::<Result<Vec<_>, _>>()
             })
+            .transpose()
+            .map_err(|err| {
+                crate::sse::Context {
+                    provider: provider_id.clone(),
+                    model,
+                    excerpt: 0,
+                }
+                .schema("", err)
+            })?
             .unwrap_or_default();
         let finish_reason = choice
             .and_then(|choice| choice.finish_reason)
             .map(openai_finish_reason);
 
-        taiyi_llm_core::LlmResponse {
+        Ok(taiyi_llm_core::LlmResponse {
             message: taiyi_llm_core::LlmAssistantMessage {
                 content,
                 tool_calls,
@@ -453,23 +480,24 @@ impl OpenAiChatResponse {
                 body_excerpt,
                 json: None,
             }),
-        }
+        })
     }
 }
 
-fn openai_response_tool_call(tool_call: &OpenAiResponseToolCall) -> taiyi_llm_core::LlmToolCall {
+fn openai_response_tool_call(
+    tool_call: &OpenAiResponseToolCall,
+) -> Result<taiyi_llm_core::LlmToolCall, serde_json::Error> {
     let arguments_json = if tool_call.function.arguments.trim().is_empty() {
         serde_json::json!({})
     } else {
-        serde_json::from_str(&tool_call.function.arguments)
-            .unwrap_or_else(|_| serde_json::json!({}))
+        serde_json::from_str(&tool_call.function.arguments)?
     };
 
-    taiyi_llm_core::LlmToolCall {
+    Ok(taiyi_llm_core::LlmToolCall {
         id: tool_call.id.clone(),
         name: tool_call.function.name.clone(),
         arguments_json,
-    }
+    })
 }
 
 fn text_from_blocks(blocks: &[taiyi_llm_core::LlmContentBlock]) -> String {
@@ -516,48 +544,36 @@ fn openai_finish_reason(reason: String) -> taiyi_llm_core::LlmFinishReason {
     }
 }
 
-fn parse_openai_stream_events(
-    response_text: &str,
-    provider_id: &str,
-    model: &str,
-    response_excerpt_chars: usize,
-) -> Vec<Result<LlmStreamEvent, LlmError>> {
-    let mut events = vec![Ok(LlmStreamEvent::MessageStart)];
-    let mut tool_state = OpenAiStreamToolState::default();
-    let mut saw_done = false;
-    let mut saw_message_end = false;
-    for line in response_text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with(':') {
-            continue;
-        }
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data == "[DONE]" {
-            saw_done = true;
-            continue;
+#[derive(Default)]
+struct OpenAiParser {
+    started: bool,
+    done: bool,
+    saw_end: bool,
+    tools: OpenAiStreamToolState,
+}
+impl crate::sse::Parser for OpenAiParser {
+    fn record(
+        &mut self,
+        data: &str,
+        cx: &crate::sse::Context,
+    ) -> Vec<Result<LlmStreamEvent, LlmError>> {
+        if data.trim() == "[DONE]" {
+            self.done = true;
+            return if self.saw_end {
+                vec![]
+            } else {
+                vec![Err(self.eof(cx))]
+            };
         }
         let chunk: OpenAiStreamChunk = match serde_json::from_str(data) {
             Ok(chunk) => chunk,
-            Err(err) => {
-                events.push(Err(taiyi_llm_core::LlmError::Provider {
-                    kind: taiyi_llm_core::LlmFailureKind::SchemaMismatch,
-                    provider_id: Some(provider_id.to_string()),
-                    model: Some(model.to_string()),
-                    status: None,
-                    body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
-                        data,
-                        response_excerpt_chars,
-                    )),
-                    retry_after_ms: None,
-                    source: Some(Box::new(err)),
-                }));
-                return events;
-            }
+            Err(err) => return vec![Err(cx.schema(data, err))],
         };
-
+        let mut events = Vec::new();
+        if !self.started {
+            self.started = true;
+            events.push(Ok(LlmStreamEvent::MessageStart));
+        }
         if let Some(usage) = chunk.usage {
             events.push(Ok(LlmStreamEvent::Usage(taiyi_llm_core::LlmUsage {
                 input_tokens: usage.prompt_tokens,
@@ -573,14 +589,14 @@ fn parse_openai_stream_events(
             for tool_delta in choice.delta.tool_calls {
                 let index = tool_delta.index.unwrap_or(0);
                 if let Some(id) = tool_delta.id.clone() {
-                    tool_state.ids_by_index.insert(index, id);
+                    self.tools.ids_by_index.insert(index, id);
                 }
-                let Some(id) = tool_state.ids_by_index.get(&index).cloned() else {
+                let Some(id) = self.tools.ids_by_index.get(&index).cloned() else {
                     continue;
                 };
                 if let Some(function) = tool_delta.function {
                     if let Some(name) = function.name {
-                        if tool_state.open_ids.insert(id.clone()) {
+                        if self.tools.open_ids.insert(id.clone()) {
                             events.push(Ok(LlmStreamEvent::ToolCallStart {
                                 id: id.clone(),
                                 name,
@@ -598,29 +614,29 @@ fn parse_openai_stream_events(
                 }
             }
             if matches!(choice.finish_reason.as_deref(), Some("tool_calls")) {
-                for id in std::mem::take(&mut tool_state.open_ids) {
+                for id in std::mem::take(&mut self.tools.open_ids) {
                     events.push(Ok(LlmStreamEvent::ToolCallEnd { id }));
                 }
             }
             if let Some(reason) = choice.finish_reason {
-                saw_message_end = true;
+                self.saw_end = true;
                 events.push(Ok(LlmStreamEvent::MessageEnd {
                     finish_reason: Some(openai_finish_reason(reason)),
                 }));
             }
         }
+
+        events
     }
-    if !saw_done || !saw_message_end {
-        events.push(Err(taiyi_llm_core::LlmError::provider(
+    fn done(&self) -> bool {
+        self.done
+    }
+    fn eof(&self, cx: &crate::sse::Context) -> LlmError {
+        cx.error(
             taiyi_llm_core::LlmFailureKind::Transient,
-            Some(provider_id.to_string()),
-            Some(model.to_string()),
-            None,
-            Some("openai-compatible stream ended before completion marker".to_string()),
-            None,
-        )));
+            "openai-compatible stream ended before completion marker",
+        )
     }
-    events
 }
 
 fn retry_after_ms(kind: &taiyi_llm_core::LlmFailureKind) -> Option<u64> {

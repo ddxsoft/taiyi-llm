@@ -229,9 +229,12 @@ async fn maps_streaming_http_error_without_leaking_secret() {
         .mount(&server)
         .await;
 
-    let err = collect_stream(&test_driver(&server, Some("sk-test-secret")), empty_request())
-        .await
-        .unwrap_err();
+    let err = collect_stream(
+        &test_driver(&server, Some("sk-test-secret")),
+        empty_request(),
+    )
+    .await
+    .unwrap_err();
 
     let LlmError::Provider {
         kind,
@@ -272,9 +275,7 @@ async fn maps_malformed_streaming_chunk_to_schema_mismatch() {
         .unwrap_err();
 
     let LlmError::Provider {
-        kind,
-        body_excerpt,
-        ..
+        kind, body_excerpt, ..
     } = &err
     else {
         panic!("expected provider error");

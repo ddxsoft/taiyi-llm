@@ -60,11 +60,7 @@ fn maps_quota_exceeded_errors_to_quota_exceeded() {
         LlmFailureKind::QuotaExceeded
     );
     assert_eq!(
-        classify_provider_error(
-            402,
-            None,
-            r#"{"error":{"message":"insufficient quota"}}"#
-        ),
+        classify_provider_error(402, None, r#"{"error":{"message":"insufficient quota"}}"#),
         LlmFailureKind::QuotaExceeded
     );
 }

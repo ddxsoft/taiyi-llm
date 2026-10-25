@@ -3,6 +3,7 @@
 pub mod anthropic;
 pub mod error_classification;
 pub mod openai_compatible;
+mod sse;
 pub mod static_driver;
 
 pub use anthropic::{AnthropicDriver, AnthropicDriverConfig};

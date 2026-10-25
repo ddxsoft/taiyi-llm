@@ -109,10 +109,7 @@ async fn sends_json_object_response_format_for_json_decision_requests() {
         .await;
 
     let driver = test_driver(&server, None);
-    let response = driver
-        .complete(json_decision_request())
-        .await
-        .unwrap();
+    let response = driver.complete(json_decision_request()).await.unwrap();
 
     assert_eq!(response.finish_reason, Some(LlmFinishReason::Stop));
 }
@@ -244,10 +241,7 @@ async fn preserves_nested_tool_call_arguments_as_json_value() {
         .unwrap();
 
     assert_eq!(response.message.tool_calls[0].id, "call-lookup-1");
-    assert_eq!(
-        response.message.tool_calls[0].name,
-        "lookup_project_status"
-    );
+    assert_eq!(response.message.tool_calls[0].name, "lookup_project_status");
     assert_eq!(
         response.message.tool_calls[0].arguments_json,
         serde_json::json!({

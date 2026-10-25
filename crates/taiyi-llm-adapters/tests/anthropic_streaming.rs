@@ -98,7 +98,9 @@ async fn sends_anthropic_streaming_message_shape() {
         metadata: LlmRequestMetadata::default(),
     };
 
-    let events = collect_stream(&test_driver(&server, None), req).await.unwrap();
+    let events = collect_stream(&test_driver(&server, None), req)
+        .await
+        .unwrap();
 
     assert_eq!(
         events,
@@ -276,21 +278,25 @@ async fn maps_anthropic_streaming_error_event_without_leaking_secret() {
         .mount(&server)
         .await;
 
-    let err = collect_stream(&test_driver(&server, Some("sk-ant-test-secret")), empty_request())
-        .await
-        .unwrap_err();
+    let err = collect_stream(
+        &test_driver(&server, Some("sk-ant-test-secret")),
+        empty_request(),
+    )
+    .await
+    .unwrap_err();
 
     let LlmError::Provider {
-        kind,
-        body_excerpt,
-        ..
+        kind, body_excerpt, ..
     } = &err
     else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::Transient);
-    assert!(!body_excerpt.as_ref().unwrap().contains("sk-ant-test-secret"));
+    assert_eq!(*kind, LlmFailureKind::ProviderOverloaded);
+    assert!(!body_excerpt
+        .as_ref()
+        .unwrap()
+        .contains("sk-ant-test-secret"));
     assert!(!format!("{err:?}").contains("sk-ant-test-secret"));
     assert!(!format!("{err}").contains("sk-ant-test-secret"));
 }
@@ -307,9 +313,12 @@ async fn maps_anthropic_streaming_http_error_without_leaking_secret() {
         .mount(&server)
         .await;
 
-    let err = collect_stream(&test_driver(&server, Some("sk-ant-test-secret")), empty_request())
-        .await
-        .unwrap_err();
+    let err = collect_stream(
+        &test_driver(&server, Some("sk-ant-test-secret")),
+        empty_request(),
+    )
+    .await
+    .unwrap_err();
 
     let LlmError::Provider {
         kind,
@@ -323,7 +332,10 @@ async fn maps_anthropic_streaming_http_error_without_leaking_secret() {
 
     assert_eq!(*kind, LlmFailureKind::AuthRejected);
     assert_eq!(*status, Some(401));
-    assert!(!body_excerpt.as_ref().unwrap().contains("sk-ant-test-secret"));
+    assert!(!body_excerpt
+        .as_ref()
+        .unwrap()
+        .contains("sk-ant-test-secret"));
 }
 
 #[tokio::test]
@@ -345,16 +357,17 @@ async fn maps_malformed_anthropic_stream_event_to_schema_mismatch() {
         .unwrap_err();
 
     let LlmError::Provider {
-        kind,
-        body_excerpt,
-        ..
+        kind, body_excerpt, ..
     } = &err
     else {
         panic!("expected provider error");
     };
 
     assert_eq!(*kind, LlmFailureKind::SchemaMismatch);
-    assert!(!body_excerpt.as_ref().unwrap().contains("sk-ant-test-secret"));
+    assert!(!body_excerpt
+        .as_ref()
+        .unwrap()
+        .contains("sk-ant-test-secret"));
 }
 
 #[tokio::test]

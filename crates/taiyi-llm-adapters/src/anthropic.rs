@@ -4,7 +4,7 @@ use futures_core::Stream;
 use futures_util::{stream, StreamExt};
 use taiyi_llm_core::{LlmError, LlmStreamEvent};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AnthropicDriverConfig {
     pub provider_id: String,
     pub base_url: String,
@@ -21,23 +21,23 @@ pub struct AnthropicDriver {
     client: reqwest::Client,
 }
 
+impl std::fmt::Debug for AnthropicDriverConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnthropicDriverConfig")
+            .field("provider_id", &self.provider_id)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("anthropic_version", &self.anthropic_version)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("response_excerpt_chars", &self.response_excerpt_chars)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for AnthropicDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AnthropicDriver")
-            .field("provider_id", &self.config.provider_id)
-            .field("base_url", &self.config.base_url)
-            .field("model", &self.config.model)
-            .field(
-                "api_key",
-                &self.config.api_key.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("anthropic_version", &self.config.anthropic_version)
-            .field("timeout_ms", &self.config.timeout_ms)
-            .field(
-                "response_excerpt_chars",
-                &self.config.response_excerpt_chars,
-            )
-            .finish_non_exhaustive()
+        self.config.fmt(f)
     }
 }
 
@@ -58,6 +58,11 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
         &self,
         req: taiyi_llm_core::LlmRequest,
     ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
+        crate::sse::validate_request(&req)?;
+        let timeout = req
+            .metadata
+            .timeout_override_ms
+            .unwrap_or(self.config.timeout_ms);
         let url = format!("{}/v1/messages", self.config.base_url.trim_end_matches('/'));
         let body = self.request_body(req);
         let mut request = self
@@ -71,6 +76,7 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
         }
 
         let response = request
+            .timeout(Duration::from_millis(timeout))
             .send()
             .await
             .map_err(|err| taiyi_llm_core::LlmError::Provider {
@@ -133,7 +139,7 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
                         self.config.response_excerpt_chars,
                     )),
                     retry_after_ms: None,
-                    source: Some(Box::new(err)),
+                    source: Some(crate::sse::safe_json_error(err)),
                 }
             })?;
 
@@ -209,6 +215,13 @@ impl AnthropicDriver {
         self,
         req: taiyi_llm_core::LlmRequest,
     ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        if let Err(err) = crate::sse::validate_request(&req) {
+            return Box::pin(stream::once(async move { Err(err) }));
+        }
+        let timeout = req
+            .metadata
+            .timeout_override_ms
+            .unwrap_or(self.config.timeout_ms);
         let url = format!("{}/v1/messages", self.config.base_url.trim_end_matches('/'));
         let body = self.streaming_request_body(req);
         let mut request = self
@@ -221,7 +234,7 @@ impl AnthropicDriver {
             request = request.header("x-api-key", api_key);
         }
 
-        match request.send().await {
+        match request.timeout(Duration::from_millis(timeout)).send().await {
             Ok(response) => self.stream_from_response(response).await,
             Err(err) => Box::pin(stream::once(async move {
                 Err(taiyi_llm_core::LlmError::Provider {
@@ -247,6 +260,14 @@ impl AnthropicDriver {
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
+        if status.is_success() {
+            let cx = crate::sse::Context {
+                provider: self.config.provider_id,
+                model: self.config.model,
+                excerpt: self.config.response_excerpt_chars,
+            };
+            return crate::sse::response_stream(response, AnthropicParser::default(), cx);
+        }
         let response_text = match response.text().await {
             Ok(text) => text,
             Err(err) => {
@@ -284,12 +305,7 @@ impl AnthropicDriver {
             return Box::pin(stream::once(async move { Err(err) }));
         }
 
-        Box::pin(stream::iter(parse_anthropic_stream_events(
-            &response_text,
-            &self.config.provider_id,
-            &self.config.model,
-            self.config.response_excerpt_chars,
-        )))
+        unreachable!("successful responses return the incremental stream above")
     }
 }
 
@@ -345,6 +361,8 @@ enum AnthropicStreamEvent {
     MessageStop,
     #[serde(rename = "error")]
     Error { error: AnthropicStreamError },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -376,10 +394,7 @@ enum AnthropicStreamContentBlock {
     #[serde(rename = "text")]
     Text {},
     #[serde(rename = "tool_use")]
-    ToolUse {
-        id: String,
-        name: String,
-    },
+    ToolUse { id: String, name: String },
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -563,41 +578,27 @@ fn anthropic_finish_reason(reason: String) -> taiyi_llm_core::LlmFinishReason {
     }
 }
 
-fn parse_anthropic_stream_events(
-    response_text: &str,
-    provider_id: &str,
-    model: &str,
-    response_excerpt_chars: usize,
-) -> Vec<Result<LlmStreamEvent, LlmError>> {
-    let mut events = Vec::new();
-    let mut saw_message_start = false;
-    let mut saw_message_stop = false;
-    let mut pending_finish_reason = None;
-    let mut tool_state = AnthropicStreamToolState::default();
-
-    for data in anthropic_sse_data_records(response_text) {
-        let event: AnthropicStreamEvent = match serde_json::from_str(&data) {
+#[derive(Default)]
+struct AnthropicParser {
+    started: bool,
+    stopped: bool,
+    finish: Option<taiyi_llm_core::LlmFinishReason>,
+    tools: AnthropicStreamToolState,
+}
+impl crate::sse::Parser for AnthropicParser {
+    fn record(
+        &mut self,
+        data: &str,
+        cx: &crate::sse::Context,
+    ) -> Vec<Result<LlmStreamEvent, LlmError>> {
+        let event: AnthropicStreamEvent = match serde_json::from_str(data) {
             Ok(event) => event,
-            Err(err) => {
-                events.push(Err(taiyi_llm_core::LlmError::Provider {
-                    kind: taiyi_llm_core::LlmFailureKind::SchemaMismatch,
-                    provider_id: Some(provider_id.to_string()),
-                    model: Some(model.to_string()),
-                    status: None,
-                    body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
-                        &data,
-                        response_excerpt_chars,
-                    )),
-                    retry_after_ms: None,
-                    source: Some(Box::new(err)),
-                }));
-                return events;
-            }
+            Err(err) => return vec![Err(cx.schema(data, err))],
         };
-
+        let mut events = Vec::new();
         match event {
             AnthropicStreamEvent::MessageStart { message } => {
-                saw_message_start = true;
+                self.started = true;
                 events.push(Ok(LlmStreamEvent::MessageStart));
                 if let Some(usage) = message.usage {
                     events.push(Ok(LlmStreamEvent::Usage(anthropic_stream_usage(usage))));
@@ -607,8 +608,8 @@ fn parse_anthropic_stream_events(
                 index,
                 content_block: AnthropicStreamContentBlock::ToolUse { id, name, .. },
             } => {
-                tool_state.ids_by_index.insert(index, id.clone());
-                tool_state.open_ids_by_index.insert(index, id.clone());
+                self.tools.ids_by_index.insert(index, id.clone());
+                self.tools.open_ids_by_index.insert(index, id.clone());
                 events.push(Ok(LlmStreamEvent::ToolCallStart { id, name }));
             }
             AnthropicStreamEvent::ContentBlockDelta {
@@ -619,7 +620,7 @@ fn parse_anthropic_stream_events(
                 index,
                 delta: AnthropicStreamContentDelta::InputJsonDelta { partial_json },
             } if !partial_json.is_empty() => {
-                if let Some(id) = tool_state.ids_by_index.get(&index).cloned() {
+                if let Some(id) = self.tools.ids_by_index.get(&index).cloned() {
                     events.push(Ok(LlmStreamEvent::ToolCallArgumentsDelta {
                         id,
                         delta: partial_json,
@@ -627,7 +628,7 @@ fn parse_anthropic_stream_events(
                 }
             }
             AnthropicStreamEvent::ContentBlockStop { index } => {
-                if let Some(id) = tool_state.open_ids_by_index.remove(&index) {
+                if let Some(id) = self.tools.open_ids_by_index.remove(&index) {
                     events.push(Ok(LlmStreamEvent::ToolCallEnd { id }));
                 }
             }
@@ -635,12 +636,15 @@ fn parse_anthropic_stream_events(
                 if let Some(usage) = usage {
                     events.push(Ok(LlmStreamEvent::Usage(anthropic_stream_usage(usage))));
                 }
-                pending_finish_reason = delta.stop_reason.map(anthropic_finish_reason);
+                self.finish = delta.stop_reason.map(anthropic_finish_reason);
             }
             AnthropicStreamEvent::MessageStop => {
-                saw_message_stop = true;
+                if !self.started {
+                    return vec![Err(self.eof(cx))];
+                }
+                self.stopped = true;
                 events.push(Ok(LlmStreamEvent::MessageEnd {
-                    finish_reason: pending_finish_reason.take(),
+                    finish_reason: self.finish.take(),
                 }));
             }
             AnthropicStreamEvent::Error { error } => {
@@ -652,12 +656,12 @@ fn parse_anthropic_stream_events(
                 });
                 events.push(Err(taiyi_llm_core::LlmError::provider(
                     anthropic_stream_error_kind(error.error_type.as_deref()),
-                    Some(provider_id.to_string()),
-                    Some(model.to_string()),
+                    Some(cx.provider.clone()),
+                    Some(cx.model.clone()),
                     None,
                     Some(crate::error_classification::bounded_body_excerpt(
                         &body_excerpt,
-                        response_excerpt_chars,
+                        cx.excerpt,
                     )),
                     None,
                 )));
@@ -665,20 +669,18 @@ fn parse_anthropic_stream_events(
             }
             _ => {}
         }
-    }
 
-    if !saw_message_start || !saw_message_stop {
-        events.push(Err(taiyi_llm_core::LlmError::provider(
+        events
+    }
+    fn done(&self) -> bool {
+        self.stopped
+    }
+    fn eof(&self, cx: &crate::sse::Context) -> LlmError {
+        cx.error(
             taiyi_llm_core::LlmFailureKind::Transient,
-            Some(provider_id.to_string()),
-            Some(model.to_string()),
-            None,
-            Some("anthropic stream ended before message_stop".to_string()),
-            None,
-        )));
+            "anthropic stream ended before message_stop",
+        )
     }
-
-    events
 }
 
 fn anthropic_stream_usage(usage: AnthropicStreamUsage) -> taiyi_llm_core::LlmUsage {
@@ -702,37 +704,10 @@ fn anthropic_stream_error_kind(error_type: Option<&str>) -> taiyi_llm_core::LlmF
             retry_after_ms: None,
         },
         Some("invalid_request_error") => taiyi_llm_core::LlmFailureKind::NonRetryable,
-        Some("overloaded_error") | Some("api_error") => taiyi_llm_core::LlmFailureKind::Transient,
+        Some("overloaded_error") => taiyi_llm_core::LlmFailureKind::ProviderOverloaded,
+        Some("api_error") => taiyi_llm_core::LlmFailureKind::Transient,
         _ => taiyi_llm_core::LlmFailureKind::Transient,
     }
-}
-
-fn anthropic_sse_data_records(response_text: &str) -> Vec<String> {
-    let mut records = Vec::new();
-    let mut current = Vec::new();
-
-    for line in response_text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            if !current.is_empty() {
-                records.push(current.join("\n"));
-                current.clear();
-            }
-            continue;
-        }
-        if line.starts_with(':') || line.starts_with("event:") {
-            continue;
-        }
-        if let Some(data) = line.strip_prefix("data:") {
-            current.push(data.trim().to_string());
-        }
-    }
-
-    if !current.is_empty() {
-        records.push(current.join("\n"));
-    }
-
-    records
 }
 
 fn retry_after_ms(kind: &taiyi_llm_core::LlmFailureKind) -> Option<u64> {

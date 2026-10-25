@@ -56,7 +56,7 @@ pub fn classify_provider_error(
             retry_after_ms: parse_retry_after_ms(retry_after),
         },
         408 | 500 | 502 | 504 => LlmFailureKind::Transient,
-        503 => LlmFailureKind::ProviderOverloaded,
+        503 | 529 => LlmFailureKind::ProviderOverloaded,
         400..=499 => LlmFailureKind::InvalidRequest,
         _ => LlmFailureKind::NonRetryable,
     }
