@@ -18,6 +18,8 @@ pub struct OpenAiCompatibleDriverConfig {
 pub struct OpenAiCompatibleDriver {
     config: OpenAiCompatibleDriverConfig,
     client: reqwest::Client,
+    transport_policy: crate::HttpTransportPolicy,
+    provider_options: serde_json::Map<String, serde_json::Value>,
 }
 
 impl std::fmt::Debug for OpenAiCompatibleDriverConfig {
@@ -41,12 +43,26 @@ impl std::fmt::Debug for OpenAiCompatibleDriver {
 
 impl OpenAiCompatibleDriver {
     pub fn new(config: OpenAiCompatibleDriverConfig) -> Self {
+        Self::new_with_transport_policy(config, crate::HttpTransportPolicy::default())
+    }
+
+    pub fn new_with_transport_policy(
+        config: OpenAiCompatibleDriverConfig,
+        transport_policy: crate::HttpTransportPolicy,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(config.timeout_ms))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .build()
             .expect("reqwest client configuration should be valid");
 
-        Self { config, client }
+        Self {
+            config,
+            client,
+            transport_policy,
+            provider_options: Default::default(),
+        }
     }
 }
 
@@ -91,19 +107,13 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        let response_text =
-            response
-                .text()
-                .await
-                .map_err(|err| taiyi_llm_core::LlmError::Provider {
-                    kind: taiyi_llm_core::LlmFailureKind::Transient,
-                    provider_id: Some(self.config.provider_id.clone()),
-                    model: Some(self.config.model.clone()),
-                    status: Some(status.as_u16()),
-                    body_excerpt: None,
-                    retry_after_ms: None,
-                    source: Some(Box::new(err)),
-                })?;
+        let response_text = crate::transport::read_text(
+            response,
+            self.transport_policy,
+            &self.config.provider_id,
+            &self.config.model,
+        )
+        .await?;
 
         if !status.is_success() {
             let kind = crate::error_classification::classify_provider_error(
@@ -159,6 +169,38 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
 }
 
 impl OpenAiCompatibleDriver {
+    /// Optional provider extensions, validated separately from standard request fields.
+    /// Supported keys are `thinking` (enabled/disabled) and `reasoning_effort`.
+    /// Model, token budgets, messages and stream mode cannot be overridden.
+    pub fn with_provider_options(
+        mut self,
+        options: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Self, LlmError> {
+        for (name, value) in &options {
+            let valid = match name.as_str() {
+                "thinking" => value.as_object().is_some_and(|object| {
+                    object.len() == 1
+                        && matches!(
+                            object.get("type").and_then(|v| v.as_str()),
+                            Some("enabled" | "disabled")
+                        )
+                }),
+                "reasoning_effort" => matches!(
+                    value.as_str(),
+                    Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")
+                ),
+                _ => false,
+            };
+            if !valid {
+                return Err(LlmError::unsupported(
+                    "invalid or unsupported provider option",
+                ));
+            }
+        }
+        self.provider_options = options;
+        Ok(self)
+    }
+
     fn request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
         self.request_body_with_stream(req, false)
     }
@@ -247,6 +289,7 @@ impl OpenAiCompatibleDriver {
             );
         }
 
+        object.extend(self.provider_options.clone());
         body
     }
 
@@ -304,23 +347,23 @@ impl OpenAiCompatibleDriver {
                 model: self.config.model,
                 excerpt: self.config.response_excerpt_chars,
             };
-            return crate::sse::response_stream(response, OpenAiParser::default(), cx);
+            return crate::sse::response_stream(
+                response,
+                OpenAiParser::default(),
+                cx,
+                self.transport_policy.max_response_bytes,
+            );
         }
-        let response_text = match response.text().await {
+        let response_text = match crate::transport::read_text(
+            response,
+            self.transport_policy,
+            &self.config.provider_id,
+            &self.config.model,
+        )
+        .await
+        {
             Ok(text) => text,
-            Err(err) => {
-                return Box::pin(stream::once(async move {
-                    Err(taiyi_llm_core::LlmError::Provider {
-                        kind: taiyi_llm_core::LlmFailureKind::Transient,
-                        provider_id: Some(self.config.provider_id),
-                        model: Some(self.config.model),
-                        status: Some(status.as_u16()),
-                        body_excerpt: None,
-                        retry_after_ms: None,
-                        source: Some(Box::new(err)),
-                    })
-                }));
-            }
+            Err(err) => return Box::pin(stream::once(async move { Err(err) })),
         };
 
         if !status.is_success() {

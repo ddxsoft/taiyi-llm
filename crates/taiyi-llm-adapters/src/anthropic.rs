@@ -19,6 +19,7 @@ pub struct AnthropicDriverConfig {
 pub struct AnthropicDriver {
     config: AnthropicDriverConfig,
     client: reqwest::Client,
+    transport_policy: crate::HttpTransportPolicy,
 }
 
 impl std::fmt::Debug for AnthropicDriverConfig {
@@ -43,12 +44,25 @@ impl std::fmt::Debug for AnthropicDriver {
 
 impl AnthropicDriver {
     pub fn new(config: AnthropicDriverConfig) -> Self {
+        Self::new_with_transport_policy(config, crate::HttpTransportPolicy::default())
+    }
+
+    pub fn new_with_transport_policy(
+        config: AnthropicDriverConfig,
+        transport_policy: crate::HttpTransportPolicy,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(config.timeout_ms))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .build()
             .expect("reqwest client configuration should be valid");
 
-        Self { config, client }
+        Self {
+            config,
+            client,
+            transport_policy,
+        }
     }
 }
 
@@ -94,19 +108,13 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        let response_text =
-            response
-                .text()
-                .await
-                .map_err(|err| taiyi_llm_core::LlmError::Provider {
-                    kind: taiyi_llm_core::LlmFailureKind::Transient,
-                    provider_id: Some(self.config.provider_id.clone()),
-                    model: Some(self.config.model.clone()),
-                    status: Some(status.as_u16()),
-                    body_excerpt: None,
-                    retry_after_ms: None,
-                    source: Some(Box::new(err)),
-                })?;
+        let response_text = crate::transport::read_text(
+            response,
+            self.transport_policy,
+            &self.config.provider_id,
+            &self.config.model,
+        )
+        .await?;
 
         if !status.is_success() {
             let kind = crate::error_classification::classify_provider_error(
@@ -266,23 +274,23 @@ impl AnthropicDriver {
                 model: self.config.model,
                 excerpt: self.config.response_excerpt_chars,
             };
-            return crate::sse::response_stream(response, AnthropicParser::default(), cx);
+            return crate::sse::response_stream(
+                response,
+                AnthropicParser::default(),
+                cx,
+                self.transport_policy.max_response_bytes,
+            );
         }
-        let response_text = match response.text().await {
+        let response_text = match crate::transport::read_text(
+            response,
+            self.transport_policy,
+            &self.config.provider_id,
+            &self.config.model,
+        )
+        .await
+        {
             Ok(text) => text,
-            Err(err) => {
-                return Box::pin(stream::once(async move {
-                    Err(taiyi_llm_core::LlmError::Provider {
-                        kind: taiyi_llm_core::LlmFailureKind::Transient,
-                        provider_id: Some(self.config.provider_id),
-                        model: Some(self.config.model),
-                        status: Some(status.as_u16()),
-                        body_excerpt: None,
-                        retry_after_ms: None,
-                        source: Some(Box::new(err)),
-                    })
-                }));
-            }
+            Err(err) => return Box::pin(stream::once(async move { Err(err) })),
         };
 
         if !status.is_success() {

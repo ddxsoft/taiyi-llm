@@ -126,20 +126,30 @@ pub(crate) fn response_stream<P: Parser>(
     response: reqwest::Response,
     parser: P,
     cx: Context,
+    max_response_bytes: usize,
 ) -> EventStream {
+    let status = response.status().as_u16();
+    if response
+        .content_length()
+        .is_some_and(|n| n > max_response_bytes as u64)
+    {
+        let err = crate::transport::limit_error(&cx.provider, &cx.model, Some(status));
+        return Box::pin(stream::once(async move { Err(err) }));
+    }
     let state = (
         Some(response),
         parser,
         cx,
         Decoder::default(),
         VecDeque::new(),
+        0usize,
     );
     Box::pin(stream::unfold(
         state,
-        |(mut response, mut parser, cx, mut decoder, mut pending)| async move {
+        move |(mut response, mut parser, cx, mut decoder, mut pending, mut total)| async move {
             loop {
                 if let Some(event) = pending.pop_front() {
-                    return Some((event, (response, parser, cx, decoder, pending)));
+                    return Some((event, (response, parser, cx, decoder, pending, total)));
                 }
                 if parser.done() {
                     return None;
@@ -158,22 +168,36 @@ pub(crate) fn response_stream<P: Parser>(
                             LlmFailureKind::SchemaMismatch,
                             "invalid UTF-8 in SSE record",
                         );
-                        return Some((Err(err), (None, parser, cx, decoder, pending)));
+                        return Some((Err(err), (None, parser, cx, decoder, pending, total)));
                     }
                     Ok(None) => {}
                 }
                 match current.chunk().await {
-                    Ok(Some(bytes)) => decoder.bytes.extend(bytes),
+                    Ok(Some(bytes)) => {
+                        if bytes.len() > max_response_bytes.saturating_sub(total) {
+                            let err = crate::transport::limit_error(
+                                &cx.provider,
+                                &cx.model,
+                                Some(status),
+                            );
+                            return Some((
+                                Err(err),
+                                (None, parser, cx, Decoder::default(), VecDeque::new(), total),
+                            ));
+                        }
+                        total += bytes.len();
+                        decoder.bytes.extend(bytes);
+                    }
                     Ok(None) => {
                         let err = parser.eof(&cx);
-                        return Some((Err(err), (None, parser, cx, decoder, pending)));
+                        return Some((Err(err), (None, parser, cx, decoder, pending, total)));
                     }
                     Err(_) => {
                         let err = cx.error(
                             LlmFailureKind::Transient,
                             "SSE transport failed or timed out",
                         );
-                        return Some((Err(err), (None, parser, cx, decoder, pending)));
+                        return Some((Err(err), (None, parser, cx, decoder, pending, total)));
                     }
                 }
             }
