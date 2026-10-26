@@ -58,6 +58,11 @@ enum Mode {
     Gate(Arc<tokio::sync::Notify>, Arc<AtomicUsize>),
     Partial,
     Empty,
+    FirstFailure {
+        kind: LlmFailureKind,
+        retry_after_ms: Option<u64>,
+        at_factory: bool,
+    },
 }
 #[derive(Clone)]
 struct Factory {
@@ -93,6 +98,16 @@ impl LlmDriverFactory for Factory {
             .lock()
             .unwrap()
             .push((route.route_id.clone(), credential.clone()));
+        if let Mode::FirstFailure {
+            kind,
+            retry_after_ms,
+            at_factory: true,
+        } = &self.mode
+        {
+            if route.route_id == "p" && self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(correction_error(kind, *retry_after_ms));
+            }
+        }
         if route.route_id == "p" && matches!(self.mode, Mode::Missing) {
             return Err(error(LlmFailureKind::AuthMissing));
         }
@@ -110,6 +125,13 @@ impl Driver {
             return Ok(response());
         }
         match &self.mode {
+            Mode::FirstFailure {
+                kind,
+                retry_after_ms,
+                at_factory: false,
+            } if self.calls.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Err(correction_error(kind, *retry_after_ms))
+            }
             Mode::Credential(kind)
                 if self.credential != Some(CredentialRef::Env { name: "B".into() }) =>
             {
@@ -459,5 +481,119 @@ async fn complete_retains_factory_state_across_calls() {
             events[1].as_ref().unwrap(),
             &LlmStreamEvent::TextDelta(n.to_string())
         );
+    }
+}
+
+fn correction_error(kind: &LlmFailureKind, retry_after_ms: Option<u64>) -> LlmError {
+    if matches!(kind, LlmFailureKind::UnsupportedFeature) {
+        LlmError::unsupported("unsupported test request")
+    } else {
+        LlmError::provider(kind.clone(), None, None, None, None, retry_after_ms)
+    }
+}
+
+async fn run_request(driver: &impl LlmDriver, streaming: bool) -> Result<(), LlmError> {
+    if !streaming {
+        driver.complete(request()).await?;
+        return Ok(());
+    }
+    let mut ended = false;
+    for item in driver.stream(request()).collect::<Vec<_>>().await {
+        ended |= matches!(item?, LlmStreamEvent::MessageEnd { .. });
+    }
+    assert!(ended, "successful stream must include MessageEnd");
+    Ok(())
+}
+
+#[tokio::test]
+async fn v043_request_failures_do_not_poison_later_requests() {
+    for kind in [
+        LlmFailureKind::ContextOverflow,
+        LlmFailureKind::SchemaMismatch,
+        LlmFailureKind::NonRetryable,
+        LlmFailureKind::InvalidRequest,
+        LlmFailureKind::UnsupportedFeature,
+    ] {
+        for streaming in [false, true] {
+            for at_factory in [false, true] {
+                let factory = Factory::new(Mode::FirstFailure {
+                    kind: kind.clone(),
+                    retry_after_ms: None,
+                    at_factory,
+                });
+                let log = factory.log.clone();
+                let registry = Arc::new(ProfileSuppressRegistry::default());
+                let driver = ReliableLlmDriverBuilder::new(factory)
+                    .routes(routes())
+                    .policy(LlmFallbackPolicy {
+                        max_attempts_per_route: 1,
+                        fallback_on_invalid_request: true,
+                        ..policy()
+                    })
+                    .suppress_registry(registry.clone())
+                    .build()
+                    .unwrap();
+
+                run_request(&driver, streaming).await.unwrap();
+                assert!(!registry.is_suppressed("p").await, "{kind:?}");
+                run_request(&driver, streaming).await.unwrap();
+                let actual = log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(route, _)| route.clone())
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, vec!["p", "q", "p"], "{kind:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn v043_health_failures_keep_manual_suppression() {
+    for kind in [
+        LlmFailureKind::AuthMissing,
+        LlmFailureKind::AuthRejected,
+        LlmFailureKind::QuotaExceeded,
+        LlmFailureKind::Transient,
+        LlmFailureKind::ProviderOverloaded,
+        LlmFailureKind::RateLimited {
+            retry_after_ms: None,
+        },
+    ] {
+        for streaming in [false, true] {
+            for at_factory in [false, true] {
+                let factory = Factory::new(Mode::FirstFailure {
+                    kind: kind.clone(),
+                    retry_after_ms: None,
+                    at_factory,
+                });
+                let log = factory.log.clone();
+                let registry = Arc::new(ProfileSuppressRegistry::default());
+                let driver = ReliableLlmDriverBuilder::new(factory)
+                    .routes(routes())
+                    .policy(LlmFallbackPolicy {
+                        max_attempts_per_route: 1,
+                        ..policy()
+                    })
+                    .suppress_registry(registry.clone())
+                    .build()
+                    .unwrap();
+
+                run_request(&driver, streaming).await.unwrap();
+                assert!(registry.is_suppressed("p").await, "{kind:?}");
+                run_request(&driver, streaming).await.unwrap();
+                let actual = log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(route, _)| route.clone())
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, vec!["p", "q", "q"], "{kind:?}");
+                registry.clear("p").await;
+                run_request(&driver, streaming).await.unwrap();
+                assert_eq!(log.lock().unwrap().last().unwrap().0, "p");
+            }
+        }
     }
 }

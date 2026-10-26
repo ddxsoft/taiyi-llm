@@ -325,18 +325,20 @@ impl<F: LlmDriverFactory> Run<F> {
         if !policy.should_fallback(&kind) {
             return Err(error);
         }
-        match policy.revert_policy {
-            FallbackRevertPolicy::ManualOnly => {
-                self.runtime.suppress.suppress_manual(&route.route_id).await
-            }
-            FallbackRevertPolicy::AfterTtlMs(ttl) => {
-                self.runtime
-                    .suppress
-                    .suppress(
-                        &route.route_id,
-                        Duration::from_millis(ttl.max(policy.suppress_ttl_ms)),
-                    )
-                    .await
+        if should_suppress_route(&kind) {
+            match policy.revert_policy {
+                FallbackRevertPolicy::ManualOnly => {
+                    self.runtime.suppress.suppress_manual(&route.route_id).await
+                }
+                FallbackRevertPolicy::AfterTtlMs(ttl) => {
+                    self.runtime
+                        .suppress
+                        .suppress(
+                            &route.route_id,
+                            Duration::from_millis(ttl.max(policy.suppress_ttl_ms)),
+                        )
+                        .await
+                }
             }
         }
         self.last_error = Some(error);
@@ -345,6 +347,18 @@ impl<F: LlmDriverFactory> Run<F> {
         self.fallback = true;
         Ok(())
     }
+}
+
+fn should_suppress_route(kind: &LlmFailureKind) -> bool {
+    matches!(
+        kind,
+        LlmFailureKind::AuthMissing
+            | LlmFailureKind::AuthRejected
+            | LlmFailureKind::QuotaExceeded
+            | LlmFailureKind::Transient
+            | LlmFailureKind::ProviderOverloaded
+            | LlmFailureKind::RateLimited { .. }
+    )
 }
 
 fn failure_kind(error: &LlmError) -> LlmFailureKind {
