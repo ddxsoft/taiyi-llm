@@ -365,3 +365,41 @@ async fn stream_route_failed_event_records_phase_before_first_visible_event() {
         .unwrap()
         .contains("sk-live-secret"));
 }
+
+#[tokio::test]
+async fn v043_non_text_events_prevent_retry_after_replay() {
+    for first in [
+        LlmStreamEvent::MessageStart,
+        LlmStreamEvent::Usage(taiyi_llm_core::LlmUsage {
+            input_tokens: None,
+            output_tokens: None,
+            total_tokens: None,
+        }),
+    ] {
+        let sink = Arc::new(RecordingFallbackEventSink::default());
+        let driver = ReliableLlmDriverBuilder::new(PlannedStreamFactory::default().with_route(
+            "primary",
+            vec![vec![
+                Ok(first.clone()),
+                Err(provider_error_with_metadata(
+                    LlmFailureKind::RateLimited {
+                        retry_after_ms: Some(60_000),
+                    },
+                    Some(429),
+                    None,
+                    Some(60_000),
+                )),
+            ]],
+        ))
+        .routes(vec![LlmRoute::new("primary", "static", "test")])
+        .policy(test_policy())
+        .event_sink(sink.clone())
+        .build()
+        .unwrap();
+        let events = collect_stream(&driver, empty_request()).await;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].as_ref().unwrap(), &first);
+        assert!(events[1].is_err());
+        assert!(sink.events().is_empty());
+    }
+}

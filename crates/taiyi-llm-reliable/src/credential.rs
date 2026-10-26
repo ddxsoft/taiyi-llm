@@ -167,6 +167,10 @@ impl CredentialPool {
         let index = if previous == 0 { 1 } else { previous } % self.refs.len();
         self.refs.get(index).cloned()
     }
+    pub(crate) fn has_different(&self, current: &CredentialRef) -> bool {
+        self.refs.iter().any(|candidate| candidate != current)
+    }
+
     pub(crate) fn next_different(&self, current: &CredentialRef) -> Option<CredentialRef> {
         for _ in 0..self.refs.len() {
             let candidate = self.next_ref()?;

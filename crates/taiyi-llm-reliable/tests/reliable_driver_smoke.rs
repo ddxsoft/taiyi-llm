@@ -463,7 +463,7 @@ async fn rate_limit_rotates_credential_before_retry() {
         "primary",
         vec![
             Err(provider_error(LlmFailureKind::RateLimited {
-                retry_after_ms: Some(1),
+                retry_after_ms: None,
             })),
             Ok(text_response("primary-ok")),
         ],

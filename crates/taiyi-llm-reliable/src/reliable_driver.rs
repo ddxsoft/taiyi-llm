@@ -287,12 +287,28 @@ impl<F: LlmDriverFactory> Run<F> {
         let policy = &self.runtime.policy;
         let kind = failure_kind(&error);
         let budget = self.attempt < policy.max_attempts_per_route;
-        let next = if budget && kind.is_credential_rotatable() {
+        let rotation_possible = budget
+            && kind.is_credential_rotatable()
+            && self.credential.as_ref().is_some_and(|current| {
+                route
+                    .credential_pool
+                    .as_ref()
+                    .is_some_and(|pool| pool.has_different(current))
+            });
+        let retry_eligible =
+            budget && (rotation_possible || policy.should_retry_within_route(&kind));
+        let delay = if retry_eligible {
+            retry_delay_ms(policy, self.attempt, retry_after_hint_ms(&error))
+        } else {
+            None
+        };
+        let wait_exceeds_limit = retry_eligible && delay.is_none();
+        let next = if rotation_possible && !wait_exceeds_limit {
             self.credential.as_ref().and_then(|current| {
                 route
                     .credential_pool
                     .as_ref()
-                    .and_then(|p| p.next_different(current))
+                    .and_then(|pool| pool.next_different(current))
             })
         } else {
             None
@@ -313,11 +329,17 @@ impl<F: LlmDriverFactory> Run<F> {
             event = event.with_stream_phase(stream_phase_label(phase));
         }
         let _ = self.runtime.event_sink.record(event).await;
-        if budget && (rotated || policy.should_retry_within_route(&kind)) {
+        if retry_eligible
+            && !wait_exceeds_limit
+            && (rotated || policy.should_retry_within_route(&kind))
+        {
             if let Some(next) = next {
                 self.credential = Some(next);
             }
-            sleep_backoff(policy, self.attempt).await;
+            let delay = delay.expect("eligible retry has an allowed delay");
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
             self.attempt += 1;
             self.last_error = Some(error);
             return Ok(());
@@ -325,7 +347,7 @@ impl<F: LlmDriverFactory> Run<F> {
         if !policy.should_fallback(&kind) {
             return Err(error);
         }
-        if should_suppress_route(&kind) {
+        if !wait_exceeds_limit && should_suppress_route(&kind) {
             match policy.revert_policy {
                 FallbackRevertPolicy::ManualOnly => {
                     self.runtime.suppress.suppress_manual(&route.route_id).await
@@ -411,12 +433,33 @@ fn stream_phase_label(phase: LlmStreamPhase) -> &'static str {
     }
 }
 
-async fn sleep_backoff(policy: &LlmFallbackPolicy, attempt: usize) {
-    let delay = policy
+fn retry_after_hint_ms(error: &LlmError) -> Option<u64> {
+    let LlmError::Provider {
+        kind,
+        retry_after_ms,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    let nested = match kind {
+        LlmFailureKind::RateLimited { retry_after_ms } => *retry_after_ms,
+        _ => None,
+    };
+    (*retry_after_ms)
+        .into_iter()
+        .chain(nested)
+        .max()
+        .filter(|ms| *ms > 0)
+}
+
+fn retry_delay_ms(policy: &LlmFallbackPolicy, attempt: usize, hint: Option<u64>) -> Option<u64> {
+    if hint.is_some_and(|ms| ms > policy.max_backoff_ms) {
+        return None;
+    }
+    let local = policy
         .base_backoff_ms
         .saturating_mul(attempt as u64)
         .min(policy.max_backoff_ms);
-    if delay > 0 {
-        tokio::time::sleep(Duration::from_millis(delay)).await;
-    }
+    Some(local.max(hint.unwrap_or(0)))
 }

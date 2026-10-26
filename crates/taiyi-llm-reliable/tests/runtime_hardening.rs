@@ -597,3 +597,244 @@ async fn v043_health_failures_keep_manual_suppression() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn v043_retry_after_exceeds_limit_skips_only_current_request() {
+    for cap in [0, 100] {
+        for (inner, outer) in [
+            (Some(60_000), None),
+            (None, Some(60_000)),
+            (Some(20), Some(60_000)),
+            (Some(u64::MAX), None),
+        ] {
+            for streaming in [false, true] {
+                for at_factory in [false, true] {
+                    let factory = Factory::new(Mode::FirstFailure {
+                        kind: LlmFailureKind::RateLimited {
+                            retry_after_ms: inner,
+                        },
+                        retry_after_ms: outer,
+                        at_factory,
+                    });
+                    let log = factory.log.clone();
+                    let pool = refs();
+                    let registry = Arc::new(ProfileSuppressRegistry::default());
+                    let sink = Arc::new(RecordingFallbackEventSink::default());
+                    let driver = ReliableLlmDriverBuilder::new(factory)
+                        .routes(vec![
+                            LlmRoute::new("p", "p", "m").with_credential_pool(pool.clone()),
+                            LlmRoute::new("q", "q", "m"),
+                        ])
+                        .policy(LlmFallbackPolicy {
+                            base_backoff_ms: 10,
+                            max_backoff_ms: cap,
+                            ..policy()
+                        })
+                        .event_sink(sink.clone())
+                        .suppress_registry(registry.clone())
+                        .build()
+                        .unwrap();
+                    let start = tokio::time::Instant::now();
+                    run_request(&driver, streaming).await.unwrap();
+                    assert_eq!(start.elapsed(), Duration::ZERO);
+                    let issued = log.lock().unwrap().clone();
+                    assert_eq!(issued.len(), 2);
+                    assert_eq!(issued[0].0, "p");
+                    assert_eq!(issued[0].1, Some(CredentialRef::Env { name: "A".into() }));
+                    assert_eq!(issued[1].0, "q");
+                    assert!(!registry.is_suppressed("p").await);
+                    assert_eq!(
+                        pool.next_ref(),
+                        Some(CredentialRef::Env { name: "B".into() })
+                    );
+                    let events = sink.events();
+                    assert_eq!(events.len(), 2);
+                    assert_eq!(events[0].kind, LlmFallbackEventKind::RouteFailed);
+                    assert!(!events[0].credential_rotated);
+                    assert_eq!(events[1].kind, LlmFallbackEventKind::FallbackSelected);
+                    run_request(&driver, streaming).await.unwrap();
+                    assert_eq!(log.lock().unwrap().last().unwrap().0, "p");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v043_retry_after_without_fallback_returns_original_error() {
+    for streaming in [false, true] {
+        for at_factory in [false, true] {
+            let factory = Factory::new(Mode::FirstFailure {
+                kind: LlmFailureKind::RateLimited {
+                    retry_after_ms: Some(60_000),
+                },
+                retry_after_ms: Some(10),
+                at_factory,
+            });
+            let log = factory.log.clone();
+            let registry = Arc::new(ProfileSuppressRegistry::default());
+            let driver = ReliableLlmDriverBuilder::new(factory)
+                .routes(vec![
+                    LlmRoute::new("p", "p", "m").with_credential_pool(refs())
+                ])
+                .policy(LlmFallbackPolicy {
+                    max_backoff_ms: 100,
+                    ..policy()
+                })
+                .suppress_registry(registry.clone())
+                .build()
+                .unwrap();
+            let result = run_request(&driver, streaming).await;
+            assert!(matches!(
+                result,
+                Err(LlmError::Provider {
+                    kind: LlmFailureKind::RateLimited {
+                        retry_after_ms: Some(60_000)
+                    },
+                    retry_after_ms: Some(10),
+                    ..
+                })
+            ));
+            assert_eq!(log.lock().unwrap().len(), 1);
+            assert!(!registry.is_suppressed("p").await);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v043_retry_after_waits_within_existing_limit() {
+    for (inner, outer, base, cap, expected) in [
+        (None, None, 10, 100, 10),
+        (Some(0), Some(0), 10, 100, 10),
+        (Some(80), Some(20), 10, 100, 80),
+        (Some(10), Some(80), 10, 100, 80),
+        (Some(20), None, 50, 100, 50),
+        (Some(100), None, 10, 100, 100),
+        (None, None, 0, 0, 0),
+    ] {
+        for streaming in [false, true] {
+            for at_factory in [false, true] {
+                let factory = Factory::new(Mode::FirstFailure {
+                    kind: LlmFailureKind::RateLimited {
+                        retry_after_ms: inner,
+                    },
+                    retry_after_ms: outer,
+                    at_factory,
+                });
+                let log = factory.log.clone();
+                let sink = Arc::new(RecordingFallbackEventSink::default());
+                let driver = ReliableLlmDriverBuilder::new(factory)
+                    .routes(vec![
+                        LlmRoute::new("p", "p", "m").with_credential_pool(refs())
+                    ])
+                    .policy(LlmFallbackPolicy {
+                        base_backoff_ms: base,
+                        max_backoff_ms: cap,
+                        ..policy()
+                    })
+                    .event_sink(sink.clone())
+                    .build()
+                    .unwrap();
+                let start = tokio::time::Instant::now();
+                run_request(&driver, streaming).await.unwrap();
+                assert_eq!(start.elapsed(), Duration::from_millis(expected));
+                let issued = log.lock().unwrap();
+                assert_eq!(issued.len(), 2);
+                assert!(issued.iter().all(|(route, _)| route == "p"));
+                assert_eq!(issued[0].1, Some(CredentialRef::Env { name: "A".into() }));
+                assert_eq!(issued[1].1, Some(CredentialRef::Env { name: "B".into() }));
+                assert!(sink.events()[0].credential_rotated);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v043_exhausted_or_unrotatable_failures_keep_suppression() {
+    for (kind, names, attempts) in [
+        (
+            LlmFailureKind::RateLimited {
+                retry_after_ms: Some(60_000),
+            },
+            ["A", "B"],
+            1,
+        ),
+        (LlmFailureKind::AuthRejected, ["A", "A"], 2),
+    ] {
+        for streaming in [false, true] {
+            for at_factory in [false, true] {
+                let factory = Factory::new(Mode::FirstFailure {
+                    kind: kind.clone(),
+                    retry_after_ms: Some(60_000),
+                    at_factory,
+                });
+                let log = factory.log.clone();
+                let pool = CredentialPool::new(
+                    names
+                        .into_iter()
+                        .map(|name| CredentialRef::Env { name: name.into() })
+                        .collect(),
+                );
+                let registry = Arc::new(ProfileSuppressRegistry::default());
+                let sink = Arc::new(RecordingFallbackEventSink::default());
+                let driver = ReliableLlmDriverBuilder::new(factory)
+                    .routes(vec![
+                        LlmRoute::new("p", "p", "m").with_credential_pool(pool.clone()),
+                        LlmRoute::new("q", "q", "m"),
+                    ])
+                    .policy(LlmFallbackPolicy {
+                        max_attempts_per_route: attempts,
+                        max_backoff_ms: 100,
+                        ..policy()
+                    })
+                    .event_sink(sink.clone())
+                    .suppress_registry(registry.clone())
+                    .build()
+                    .unwrap();
+                run_request(&driver, streaming).await.unwrap();
+                assert_eq!(
+                    log.lock()
+                        .unwrap()
+                        .iter()
+                        .map(|(route, _)| route.clone())
+                        .collect::<Vec<_>>(),
+                    vec!["p", "q"]
+                );
+                assert!(registry.is_suppressed("p").await);
+                assert!(!sink.events()[0].credential_rotated);
+                assert_eq!(
+                    pool.next_ref(),
+                    Some(CredentialRef::Env {
+                        name: names[1].into()
+                    })
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v043_dropping_stream_during_retry_wait_stops_future_attempts() {
+    let factory = Factory::new(Mode::FirstFailure {
+        kind: LlmFailureKind::RateLimited {
+            retry_after_ms: Some(80),
+        },
+        retry_after_ms: None,
+        at_factory: false,
+    });
+    let log = factory.log.clone();
+    let driver = ReliableLlmDriverBuilder::new(factory)
+        .routes(routes())
+        .policy(LlmFallbackPolicy {
+            max_backoff_ms: 100,
+            ..policy()
+        })
+        .build()
+        .unwrap();
+    let mut events = driver.stream(request());
+    assert!(futures_util::poll!(events.next()).is_pending());
+    assert_eq!(log.lock().unwrap().len(), 1);
+    drop(events);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
