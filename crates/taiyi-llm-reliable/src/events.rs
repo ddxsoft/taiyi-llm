@@ -104,6 +104,20 @@ pub trait LlmFallbackEventSink: Send + Sync {
 }
 
 #[derive(Debug, Default)]
+pub(crate) struct NoopFallbackEventSink;
+
+#[async_trait::async_trait]
+impl LlmFallbackEventSink for NoopFallbackEventSink {
+    async fn record(&self, _event: LlmFallbackEvent) -> Result<(), taiyi_llm_core::LlmError> {
+        Ok(())
+    }
+}
+
+/// Keeps the complete event history in memory until the sink is dropped.
+/// Intended for tests and finite diagnostics. Long-running hosts should inject
+/// a sink with their own retention policy. The reliable builder does not use
+/// this recorder by default.
+#[derive(Debug, Default)]
 pub struct RecordingFallbackEventSink {
     events: Mutex<Vec<LlmFallbackEvent>>,
 }

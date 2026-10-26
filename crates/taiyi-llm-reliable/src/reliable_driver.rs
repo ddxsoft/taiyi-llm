@@ -5,10 +5,11 @@ use taiyi_llm_core::{
     LlmDriver, LlmError, LlmFailureKind, LlmRequest, LlmResponse, LlmStreamEvent,
 };
 
+use crate::events::NoopFallbackEventSink;
 use crate::{
     CredentialPool, CredentialRef, FallbackRevertPolicy, LlmDriverFactory, LlmFallbackEvent,
     LlmFallbackEventKind, LlmFallbackEventSink, LlmFallbackPolicy, LlmRoute,
-    ProfileSuppressRegistry, RecordingFallbackEventSink,
+    ProfileSuppressRegistry,
 };
 
 pub struct ReliableLlmDriver<F> {
@@ -33,7 +34,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
             factory,
             routes: Vec::new(),
             policy: LlmFallbackPolicy::default(),
-            event_sink: Arc::new(RecordingFallbackEventSink::default()),
+            event_sink: Arc::new(NoopFallbackEventSink),
             suppress: Arc::new(ProfileSuppressRegistry::default()),
         }
     }
