@@ -1,9 +1,34 @@
-# 宿主依赖与接入指南（taiyi-llm v0.4.5 候选）
+# 宿主依赖与接入指南（taiyi-llm v0.4.6 候选）
 
 > 更新：2026-10-27
 >
-> 状态：v0.4.5 本地候选已验证、尚未发布；v0.4.4 Git tag 已发布；两个原宿主的正式依赖仍为 v0.4.3
+> 状态：v0.4.6 本地候选已验证、尚未发布；v0.4.5 亦未发布；最近已发布 Git tag 为 v0.4.4；两个原宿主的正式依赖仍为 v0.4.3
 > 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
+
+## v0.4.6 接入注意事项
+
+并发准入默认关闭，不增加配置文件字段。由宿主在组装可靠 driver 时显式设置完整调用上限：
+
+```rust
+let driver = ReliableLlmDriverBuilder::new(factory)
+    .routes(routes)
+    .max_concurrent_requests(8)
+    .build()?;
+```
+
+`8` 仅为示例。合法范围为 `1..=tokio::sync::Semaphore::MAX_PERMITS`，0 或超范围在 build 时返回 `Unsupported`；重复设置取最后一次值。省略方法即不限制。与凭证冷却可独立或同时启用，不改变原 HTTP timeout 和可选总时限。
+
+复用同一个 driver 才能共享上限。complete、已开始消费的 stream 和内部 runtime 克隆共用容量；独立 build 的限制互不影响，即使使用相同 factory、route 或凭证。“进程内”不代表进程全局限制，不要每次请求重新 build。AgentOS 在 `runner.rs::build_taiyi_model_runner_for_profile`、zen-agent 在 `model.rs::from_runtime_projection_with_timeout` 的原 builder 处设置即可。
+
+每个完整调用只占一个名额，涵盖工厂、sink、重试、退避 / Retry-After、凭证轮换和 fallback。满额时立即返回现有 `LlmError::Provider` / `ProviderOverloaded`，`provider_id`、`model`、`status`、`retry_after_ms`、`source` 均为空，body 固定为 `concurrency_limit_reached`。该拒绝发生在路由执行之外，不发送 HTTP、不推进凭证游标、不冷却、不抑制、不记录 fallback 事件，也不在本次调用中自动重试。宿主若已有外层重试，其节奏仍由宿主负责。
+
+stream 首次 poll 才准入，消费暂停仍占名额。启用时，MessageEnd / 错误 / EOF 会在返回终止结果前先释放上游再归还名额，随后为 None；无需再 poll EOF。complete 结束、future / stream 被 drop 或外层总时限到期也会释放。消费者既不 poll 也不 drop 时仍占名额，没有后台清理。预取消、非法总时限和截止同刻优先规则保留；真实故障已产生的冷却不回滚，任何可见事件后仍不重放。
+
+现有错误投影保持：AgentOS 为 `Transient`，zen-agent 为 `http_error`，两者 HTTP 状态和 retry_after_ms 为空。本版不增加排队、凭证级调度、全局 registry 或 RPM / TPM。
+
+**v0.4.3 → v0.4.6 累计迁移：** 正式 v0.4.6 tag 发布后统一升级五包 Git 来源和 lockfile，并应用 v0.4.4 的 `total_timeout_ms: None` 与 `DeadlineExceeded` 映射迁移。v0.4.5 冷却、v0.4.6 准入均默认关闭，升级依赖不会自动启用；不改变宿主 timeout 的原含义。
+
+两个普通副本的默认关闭 / 显式开启检查已完成，见 [v0.4.6 候选验证](v0.4.6-release-validation.md)。原宿主正式依赖仍为 v0.4.3，副本不代表正式升级。
 
 ## v0.4.5 接入注意事项
 

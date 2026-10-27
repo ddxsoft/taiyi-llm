@@ -537,6 +537,13 @@ async fn v046_backoff_rotation_and_fallback_keep_the_original_permit() {
                 2,
                 true,
             ),
+            (
+                LlmFailureKind::RateLimited {
+                    retry_after_ms: Some(20),
+                },
+                2,
+                true,
+            ),
             (LlmFailureKind::ContextOverflow, 1, false),
         ] {
             let gate = Gate::default();
@@ -577,22 +584,24 @@ impl LlmFallbackEventSink for GateSink {
 
 #[tokio::test]
 async fn v046_sink_wait_holds_capacity_and_drop_releases() {
-    let rig = Rig::new(
-        vec![Plan::error(LlmFailureKind::Transient), Plan::ok()],
-        Some(1),
-    );
-    let driver = ReliableLlmDriverBuilder::new(rig.factory.clone())
-        .routes(routes())
-        .max_concurrent_requests(1)
-        .event_sink(Arc::new(GateSink(Gate::default())))
-        .build()
-        .unwrap();
-    let mut held = Box::pin(driver.complete(request()));
-    assert!(futures_util::poll!(held.as_mut()).is_pending());
-    assert_busy(driver.complete(request()).await.unwrap_err());
-    assert_eq!(rig.calls(), 1);
-    drop(held);
-    driver.complete(request()).await.unwrap();
+    for streaming in [false, true] {
+        let rig = Rig::new(
+            vec![Plan::error(LlmFailureKind::Transient), Plan::ok()],
+            Some(1),
+        );
+        let driver = ReliableLlmDriverBuilder::new(rig.factory.clone())
+            .routes(routes())
+            .max_concurrent_requests(1)
+            .event_sink(Arc::new(GateSink(Gate::default())))
+            .build()
+            .unwrap();
+        let mut held = Box::pin(invoke(&driver, streaming));
+        assert!(futures_util::poll!(held.as_mut()).is_pending());
+        assert_busy(driver.complete(request()).await.unwrap_err());
+        assert_eq!(rig.calls(), 1);
+        drop(held);
+        driver.complete(request()).await.unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]

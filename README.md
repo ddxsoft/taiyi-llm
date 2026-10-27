@@ -36,10 +36,11 @@ cargo fmt --all -- --check
 
 ## 版本
 
-当前五个 workspace 包版本统一为本地候选 `0.4.5`，尚未发布；最近已发布版本为 `v0.4.4`。AgentOS 与 zen-agent 的正式依赖仍为 `v0.4.3`，见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。从 v0.4.3 升级仍须完成 v0.4.4 的 metadata 字段与错误分支迁移，见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
+当前五个 workspace 包版本统一为本地候选 `0.4.6`，尚未发布；最近已发布版本为 `v0.4.4`。本版增加默认关闭的单 driver 调用并发上限，见 [版本说明](docs/architecture/v0.4.6/2026-10-27-v0.4.6-release-notes.md)与[候选验证](docs/operations/v0.4.6-release-validation.md)。AgentOS 与 zen-agent 的正式依赖仍为 `v0.4.3`，见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。从 v0.4.3 升级仍须完成 v0.4.4 的 metadata 字段与错误分支迁移，见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
 
 ## 运行行为
 
+- 并发准入默认关闭；`builder.max_concurrent_requests(8)` 显式设置同一 driver 的完整调用上限。complete 与首次 poll 的 stream 共享容量，满额立即返回本地 `ProviderOverloaded`，不发送 HTTP、不重试或 fallback。退避、sink 等待和流式消费暂停仍占名额；成功、终止错误、MessageEnd、EOF、总时限或 drop 释放。独立 build 不共享上限，不提供排队或进程全局配额。
 - OpenAI-compatible 与 Anthropic 使用增量 SSE；消费者丢弃流即可释放请求。已交付任何事件后，可靠性层直接传递错误，避免重放输出。
 - `timeout_override_ms` 覆盖本次 HTTP 尝试的总超时；存在 `metadata.cancellation` 表示调用前取消。运行中的取消通过丢弃 future / stream 实现。
 - `metadata.total_timeout_ms` 可选，默认 `None`。通过 `ReliableLlmDriver` 调用时，`Some(60_000)` 为工厂、重试、退避、凭证轮换、fallback、sink 和流式消费共用 60 秒预算。合法范围是 `1..=4_294_967_295` 毫秒，非法值返回 `Unsupported`；原始 adapters 不执行该字段。
