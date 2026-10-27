@@ -1,0 +1,57 @@
+diff --git a/crates/zen-agent-llm-bridge/src/project.rs b/crates/zen-agent-llm-bridge/src/project.rs
+index 333cfd7..43b293f 100644
+--- a/crates/zen-agent-llm-bridge/src/project.rs
++++ b/crates/zen-agent-llm-bridge/src/project.rs
+@@ -58,6 +58,7 @@ pub fn chat_request_to_llm_request(
+             request_id: context.request_id,
+             route_id: None,
+             timeout_override_ms: None,
++            total_timeout_ms: None,
+             cancellation: None,
+             tags,
+         },
+diff --git a/crates/zen-agent-llm-bridge/src/error.rs b/crates/zen-agent-llm-bridge/src/error.rs
+index 68882d0..565a1ca 100644
+--- a/crates/zen-agent-llm-bridge/src/error.rs
++++ b/crates/zen-agent-llm-bridge/src/error.rs
+@@ -5,6 +5,11 @@ const MAX_DIAGNOSTIC_CHARS: usize = 220;
+
+ pub fn llm_error_to_normalized(error: LlmError) -> NormalizedProviderError {
+     match error {
++        LlmError::DeadlineExceeded { timeout_ms } => {
++            NormalizedProviderError::timeout(bound_and_redact(&format!(
++                "llm request deadline exceeded after {timeout_ms}ms"
++            )))
++        }
+         LlmError::Provider {
+             kind,
+             status,
+diff --git a/crates/zen-agent-llm-bridge/tests/factory_smoke.rs b/crates/zen-agent-llm-bridge/tests/factory_smoke.rs
+index 03aa513..7c01249 100644
+--- a/crates/zen-agent-llm-bridge/tests/factory_smoke.rs
++++ b/crates/zen-agent-llm-bridge/tests/factory_smoke.rs
+@@ -94,6 +94,7 @@ fn empty_request() -> LlmRequest {
+             request_id: None,
+             route_id: None,
+             timeout_override_ms: None,
++            total_timeout_ms: None,
+             cancellation: None,
+             tags: BTreeMap::new(),
+         },
+diff --git a/crates/zen-agent-llm-bridge/tests/error_projection.rs b/crates/zen-agent-llm-bridge/tests/error_projection.rs
+index 8d7ce5d..18e78bb 100644
+--- a/crates/zen-agent-llm-bridge/tests/error_projection.rs
++++ b/crates/zen-agent-llm-bridge/tests/error_projection.rs
+@@ -1,6 +1,12 @@
+ use taiyi_llm_core::{LlmError, LlmFailureKind};
+ use zen_agent_llm_bridge::error::llm_error_to_normalized;
+
++#[test]
++fn maps_total_deadline_to_host_timeout() {
++    let error = llm_error_to_normalized(LlmError::deadline_exceeded(50));
++    assert_eq!(error.category, "timeout");
++}
++
+ #[test]
+ fn maps_provider_failure_kinds_to_zen_agent_categories() {
+     let cases = [

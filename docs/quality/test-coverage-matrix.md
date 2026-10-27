@@ -1,7 +1,20 @@
 # Taiyi LLM Test Coverage Matrix
 
 > 更新：2026-10-27
-> 当前版本：v0.4.3；下方旧版本条目为历史证据。
+> 当前版本：v0.4.4 本地候选；下方旧版本条目为历史证据。
+
+## v0.4.4 回归覆盖
+
+| 能力 | 验证 | 结果 |
+| --- | --- | --- |
+| 默认关闭、旧 JSON、新错误形状 | core_request_contract / core_error_contract，config bridge fixtures | None 保持旧 JSON 输出；显式预算可往返；DeadlineExceeded 独立序列化 |
+| complete 全请求预算 | reliable request_deadline，暂停时钟的工厂/请求/重试/fallback/Retry-After/轮换矩阵 | 一次 deadline 累计，不重置；内部 HTTP timeout 保留，总预算不下传 |
+| 非法值、取消、同刻优先与内部终止错误 | 同一测试文件的默认/边界矩阵 | 0/极大值拒绝，预取消优先；截止优先；内部 DeadlineExceeded 不触发故障处理 |
+| sink 等待和资源释放 | 慢 sink、活跃 guard、drop 后继续 advance | 挂起任务受预算约束；终止或主动 drop 清零，不再尝试 |
+| 流首事件前后、消费暂停与终局 | MessageStart/Usage/文本/thinking/各工具事件、延迟首次消费、MessageEnd 与 fallback | 首次 poll 起算；已输出不重放；终止错误一次；完成即释放 |
+| 宿主源码兼容 | 两个候选副本，字段/错误迁移补丁、新增投影测试及输入哈希 | AgentOS 41+7、zen-agent 53+21 全通过；原宿主未改，正式 Git 接入待发布后进行 |
+
+工作区 **239 通过、0 失败、0 忽略**，宿主候选 **122 通过**；实际命令、静态检查、环境和范围见 [v0.4.4 发布验证](../operations/v0.4.4-release-validation.md)。
 
 ## v0.4.3 回归覆盖
 

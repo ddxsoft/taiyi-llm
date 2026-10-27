@@ -1,9 +1,32 @@
-# 宿主依赖与接入指南（taiyi-llm v0.4.3）
+# 宿主依赖与接入指南（taiyi-llm v0.4.4 候选）
 
 > 更新：2026-10-27
 >
-> 状态：v0.4.3 已发布，两个宿主已完成正式依赖升级；历史接入步骤保留如下
+> 状态：v0.4.4 为本地候选，尚未发布 tag；两个宿主的正式依赖为已发布的 v0.4.3
 > 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
+
+## v0.4.4 候选接入注意事项
+
+`LlmRequestMetadata` 新增 `total_timeout_ms: Option<u64>`，`LlmError` 新增 `DeadlineExceeded { timeout_ms: u64 }`。这是 Rust 源码迁移：完整 metadata 字面量必须补字段，穷尽错误匹配必须补分支。旧请求 JSON 可继续读取，`None` 不改变旧 JSON 输出。
+
+宿主最小兼容迁移先填 `total_timeout_ms: None`，保留既有单次 `timeout_override_ms`，不把宿主原 timeout 默认值重新解释为总时限。AgentOS bridge 的 `src/project.rs` 和 zen-agent bridge 的 `src/project.rs`、`tests/factory_smoke.rs` 都有需补齐的字面量。
+
+两个 bridge 的 `src/error.rs` 需适配新终止错误：AgentOS 映射现有 `NonRetryable`，`status` / `retry_after_ms` 均为 `None`；zen-agent 映射现有 `timeout` 分类。文本只包含固定说明及配置毫秒值，继续遵守宿主有界诊断规则。zen-agent 的 `src/stream.rs` 已有错误兜底，无需增加事件契约。
+
+调用方显式启用示例：
+
+```rust
+request.metadata.total_timeout_ms = Some(60_000);
+let response = reliable_driver.complete(request).await;
+```
+
+总时限只由 `ReliableLlmDriver` 执行，即使只有一条 route，也要通过可靠层。允许值为 `1..=4_294_967_295` 毫秒；非法值首次执行时返回 `Unsupported`，不调用工厂。预取消优先返回 `Cancelled`。
+
+同一预算覆盖工厂、重试、退避/Retry-After、轮换、fallback、sink 和整个流。起算点为首次 poll，消费间隔计入预算；到期后返回独立 `DeadlineExceeded`，不再重试或 fallback，也不因本地时限新增健康故障。此前的真实 provider 故障状态不回滚。
+
+启用总时限的流在 `MessageEnd` 后立即释放，之后不会追加超时。消费停止时没有后台任务主动关闭请求，下次 poll 或 drop 才释放；同步阻塞代码没有硬实时中断保证。单次 HTTP timeout 原义保留。
+
+候选 path 验证与真实 Git tag 接入分别登记于 [v0.4.4 发布验证](v0.4.4-release-validation.md)。正式 `v0.4.4` tag 可取得后，才能修改原宿主的五包 Git tag 和 lockfile、应用验证过的桥接迁移，并在真实 Git 模式重跑准入。当前不把验证副本写成原宿主已升级。
 
 ## v0.4.3 接入注意事项
 

@@ -1,0 +1,57 @@
+diff --git a/agentos/crates/agentos-llm-bridge/src/project.rs b/agentos/crates/agentos-llm-bridge/src/project.rs
+index ba6cc26..3ce6bd8 100644
+--- a/agentos/crates/agentos-llm-bridge/src/project.rs
++++ b/agentos/crates/agentos-llm-bridge/src/project.rs
+@@ -40,6 +40,7 @@ pub fn model_request_to_llm_request(req: &ModelRequest) -> LlmRequest {
+             request_id: Some(req.run_id.to_string()),
+             route_id: Some(req.provider.clone()),
+             timeout_override_ms: Some(req.timeout_ms),
++            total_timeout_ms: None,
+             cancellation: None,
+             tags,
+         },
+diff --git a/agentos/crates/agentos-llm-bridge/src/error.rs b/agentos/crates/agentos-llm-bridge/src/error.rs
+index 02d19a0..5986f96 100644
+--- a/agentos/crates/agentos-llm-bridge/src/error.rs
++++ b/agentos/crates/agentos-llm-bridge/src/error.rs
+@@ -7,6 +7,14 @@ pub fn llm_error_to_agentos_call_error(
+     profile_id: &str,
+ ) -> LlmCallError {
+     match error {
++        LlmError::DeadlineExceeded { timeout_ms } => LlmCallError {
++            status: None,
++            body: format!("llm request deadline exceeded after {timeout_ms}ms"),
++            retry_after_ms: None,
++            kind: AgentFailureKind::NonRetryable,
++            provider_id: fallback_provider_id.to_string(),
++            profile_id: profile_id.to_string(),
++        },
+         LlmError::Provider {
+             kind,
+             provider_id,
+diff --git a/agentos/crates/agentos-llm-bridge/tests/error_projection.rs b/agentos/crates/agentos-llm-bridge/tests/error_projection.rs
+index 351d7cc..ede0642 100644
+--- a/agentos/crates/agentos-llm-bridge/tests/error_projection.rs
++++ b/agentos/crates/agentos-llm-bridge/tests/error_projection.rs
+@@ -1,6 +1,21 @@
+ use agentos_cognition::LlmFailureKind as AgentFailureKind;
+ use taiyi_llm_core::{LlmError, LlmFailureKind};
+
++#[test]
++fn maps_total_deadline_without_provider_failure_metadata() {
++    let error = agentos_llm_bridge::error::llm_error_to_agentos_call_error(
++        LlmError::deadline_exceeded(50),
++        "fallback_provider",
++        "profile",
++    );
++    assert_eq!(error.kind, AgentFailureKind::NonRetryable);
++    assert_eq!(error.status, None);
++    assert_eq!(error.retry_after_ms, None);
++    assert!(error.body.contains("deadline exceeded"));
++    assert_eq!(error.provider_id, "fallback_provider");
++    assert_eq!(error.profile_id, "profile");
++}
++
+ #[test]
+ fn projects_provider_error_metadata_to_agentos_call_error() {
+     let error = LlmError::provider(

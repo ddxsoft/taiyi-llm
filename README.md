@@ -32,16 +32,19 @@ cargo test --workspace --all-features --locked --offline --jobs 1
 cargo fmt --all -- --check
 ```
 
-当前修复说明见 [v0.4.3 发布说明](docs/architecture/v0.4.3/2026-10-27-v0.4.3-release-notes.md)，测试与宿主兼容证据见 [发布验证](docs/operations/v0.4.3-release-validation.md)。离线验证需要事先备齐锁定依赖。
+当前候选说明见 [v0.4.4 发布说明](docs/architecture/v0.4.4/2026-10-27-v0.4.4-release-notes.md)，测试与宿主兼容证据见 [发布验证](docs/operations/v0.4.4-release-validation.md)。离线验证需要事先备齐锁定依赖。
 
 ## 版本
 
-当前五个 workspace 包版本统一为 `0.4.3`，已发布 Git tag `v0.4.3`。AgentOS 与 zen-agent 已完成正式 Git tag 和 `Cargo.lock` 依赖升级，结果见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。显式声明旧版本约束的消费者需一并调整版本约束。
+当前五个 workspace 包版本统一为 `0.4.4`，处于本地候选阶段，尚未发布 `v0.4.4` tag。已发布版本为 `v0.4.3`；AgentOS 与 zen-agent 的正式依赖仍为该版本，见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。升级 0.4.4 需要适配新增 metadata 字段和错误分支，见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
 
 ## 运行行为
 
 - OpenAI-compatible 与 Anthropic 使用增量 SSE；消费者丢弃流即可释放请求。已交付任何事件后，可靠性层直接传递错误，避免重放输出。
 - `timeout_override_ms` 覆盖本次 HTTP 尝试的总超时；存在 `metadata.cancellation` 表示调用前取消。运行中的取消通过丢弃 future / stream 实现。
+- `metadata.total_timeout_ms` 可选，默认 `None`。通过 `ReliableLlmDriver` 调用时，`Some(60_000)` 为工厂、重试、退避、凭证轮换、fallback、sink 和流式消费共用 60 秒预算。合法范围是 `1..=4_294_967_295` 毫秒，非法值返回 `Unsupported`；原始 adapters 不执行该字段。
+- 总时限从 future / stream 首次 poll 起算，截止优先于同刻结果；耗尽时返回 `DeadlineExceeded { timeout_ms }`，结束调用，不新增路由健康故障。单次 HTTP timeout 的含义和数值保留。
+- 启用总时限的流交付 `MessageEnd` 后立即释放；超时只交付一次错误，随后为 `None`。消费暂停计入预算，未 poll 的流不提前计时；无人消费时下次 poll 或 drop 才释放。计时为异步协作式机制，不能强制打断不让出执行权的同步代码。
 - 凭证池的克隆共享轮询状态。工厂通过传入路由的 `credential_pool.next_ref()` 解析本次凭证；凭证失败后可在尝试预算内切换并重建适配器。
 - `ManualOnly` 线路抑制持续到 `clear()` 或重建运行时。`AfterTtlMs(t)` 在 `max(t, suppress_ttl_ms)` 后恢复。
 - 上下文超限、格式不匹配等请求级错误可按现有策略 fallback，但不写入共享路由抑制，后续请求仍可尝试原路由。
