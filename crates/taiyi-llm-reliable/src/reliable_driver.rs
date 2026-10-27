@@ -123,6 +123,7 @@ where
         }
         let timeout_ms = req.metadata.total_timeout_ms.take();
         crate::deadline::complete_with_deadline(timeout_ms, async {
+            let _permit = crate::admission::try_admit(self.admission.as_ref())?;
             let mut run = Run::new(self.clone_runtime(), req);
             loop {
                 let driver = run.driver().await?;
