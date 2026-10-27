@@ -167,6 +167,28 @@ impl CredentialPool {
         let index = if previous == 0 { 1 } else { previous } % self.refs.len();
         self.refs.get(index).cloned()
     }
+    pub(crate) fn index_of(&self, reference: &CredentialRef) -> Option<usize> {
+        self.refs
+            .iter()
+            .position(|candidate| candidate == reference)
+    }
+    pub(crate) fn select_ref(
+        &self,
+        mut eligible: impl FnMut(&CredentialRef) -> bool,
+    ) -> Option<CredentialRef> {
+        if self.refs.is_empty() {
+            return None;
+        }
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % self.refs.len();
+        for offset in 0..self.refs.len() {
+            let candidate = &self.refs[(start + offset) % self.refs.len()];
+            if eligible(candidate) {
+                return Some(candidate.clone());
+            }
+        }
+        None
+    }
+
     pub(crate) fn has_different(&self, current: &CredentialRef) -> bool {
         self.refs.iter().any(|candidate| candidate != current)
     }

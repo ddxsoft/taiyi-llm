@@ -18,6 +18,7 @@ pub struct ReliableLlmDriver<F> {
     policy: LlmFallbackPolicy,
     event_sink: Arc<dyn LlmFallbackEventSink>,
     suppress: Arc<ProfileSuppressRegistry>,
+    cooldown: Option<Arc<crate::cooldown::CredentialCooldownState>>,
 }
 
 pub struct ReliableLlmDriverBuilder<F> {
@@ -26,6 +27,7 @@ pub struct ReliableLlmDriverBuilder<F> {
     policy: LlmFallbackPolicy,
     event_sink: Arc<dyn LlmFallbackEventSink>,
     suppress: Arc<ProfileSuppressRegistry>,
+    credential_cooldown: Option<crate::CredentialCooldownPolicy>,
 }
 
 impl<F> ReliableLlmDriverBuilder<F> {
@@ -36,6 +38,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
             policy: LlmFallbackPolicy::default(),
             event_sink: Arc::new(NoopFallbackEventSink),
             suppress: Arc::new(ProfileSuppressRegistry::default()),
+            credential_cooldown: None,
         }
     }
 
@@ -59,6 +62,12 @@ impl<F> ReliableLlmDriverBuilder<F> {
         self
     }
 
+    /// Enables driver-local credential cooldown. Disabled unless explicitly set.
+    pub fn credential_cooldown(mut self, policy: crate::CredentialCooldownPolicy) -> Self {
+        self.credential_cooldown = Some(policy);
+        self
+    }
+
     pub fn build(self) -> Result<ReliableLlmDriver<F>, LlmError> {
         if self.policy.max_attempts_per_route == 0 {
             return Err(LlmError::unsupported(
@@ -71,12 +80,22 @@ impl<F> ReliableLlmDriverBuilder<F> {
             ));
         }
 
+        if let Some(policy) = &self.credential_cooldown {
+            policy.validate()?;
+        }
+        let cooldown = self.credential_cooldown.map(|policy| {
+            Arc::new(crate::cooldown::CredentialCooldownState::new(
+                policy,
+                &self.routes,
+            ))
+        });
         Ok(ReliableLlmDriver {
             factory: Arc::new(self.factory),
             routes: self.routes,
             policy: self.policy,
             event_sink: self.event_sink,
             suppress: self.suppress,
+            cooldown,
         })
     }
 }
@@ -187,6 +206,7 @@ impl<F: Clone> ReliableLlmDriver<F> {
             policy: self.policy.clone(),
             event_sink: self.event_sink.clone(),
             suppress: self.suppress.clone(),
+            cooldown: self.cooldown.clone(),
         }
     }
 }
@@ -452,7 +472,7 @@ fn stream_phase_label(phase: LlmStreamPhase) -> &'static str {
     }
 }
 
-fn retry_after_hint_ms(error: &LlmError) -> Option<u64> {
+pub(crate) fn retry_after_hint_ms(error: &LlmError) -> Option<u64> {
     let LlmError::Provider {
         kind,
         retry_after_ms,

@@ -1,5 +1,6 @@
 //! Reliable runtime for the Taiyi shared LLM provider layer.
 
+mod cooldown;
 mod deadline;
 
 pub mod credential;
@@ -9,6 +10,7 @@ pub mod reliable_driver;
 pub mod route;
 pub mod suppress;
 
+pub use cooldown::CredentialCooldownPolicy;
 pub use credential::{
     CredentialPool, CredentialRef, CredentialStore, EnvCredentialStore, ProviderCredential,
 };
