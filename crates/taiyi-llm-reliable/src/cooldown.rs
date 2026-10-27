@@ -3,9 +3,14 @@ use std::sync::Mutex;
 use taiyi_llm_core::{LlmError, LlmFailureKind};
 use tokio::time::Instant;
 
+/// Driver-local cooldown, enabled only through the reliable builder.
+/// Configured durations must be 1..=u32::MAX milliseconds; longer provider
+/// Retry-After hints are preserved for rate limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialCooldownPolicy {
+    /// Minimum rate-limit cooldown (default: 30 seconds).
     pub rate_limit_cooldown_ms: u64,
+    /// Authentication rejection cooldown (default: 60 seconds).
     pub auth_rejected_cooldown_ms: u64,
 }
 impl Default for CredentialCooldownPolicy {
@@ -153,6 +158,7 @@ impl CredentialCooldownState {
             return false;
         };
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        // Sample after locking so delayed writers cannot move time backwards.
         let now = Instant::now();
         let row = &mut entries[route];
         let old = Self::remaining(row, slot, now);
@@ -187,6 +193,50 @@ mod tests {
             None,
             None,
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn v045_remaining_milliseconds_round_up() {
+        let entry = CooldownEntry {
+            observed_at: Instant::now(),
+            duration_ms: 1,
+        };
+        tokio::time::advance(Duration::from_micros(999)).await;
+        assert_eq!(entry.remaining_ms(Instant::now()), 1);
+        tokio::time::advance(Duration::from_micros(1)).await;
+        assert_eq!(entry.remaining_ms(Instant::now()), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn v045_concurrent_selection_scans_a_full_round() {
+        let pool = std::sync::Arc::new(pool());
+        let routes = vec![LlmRoute::new("p", "p", "m").with_credential_pool((*pool).clone())];
+        let state = std::sync::Arc::new(CredentialCooldownState::new(
+            CredentialCooldownPolicy::default(),
+            &routes,
+        ));
+        state.record_failure(
+            0,
+            &pool,
+            &CredentialRef::Env { name: "A".into() },
+            &rate(Some(u64::MAX)),
+        );
+        let mut tasks = Vec::new();
+        for _ in 0..16 {
+            let pool = pool.clone();
+            let state = state.clone();
+            tasks.push(tokio::spawn(async move {
+                for _ in 0..64 {
+                    assert!(matches!(state.select(0, &pool, None),
+                        CooldownSelection::Ready(CredentialRef::Env { name }) if name == "B"));
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(state.entries.lock().unwrap()[0].len(), 3);
     }
     #[test]
     fn v045_policy_is_explicit_and_validated() {
@@ -252,5 +302,71 @@ mod tests {
         assert_eq!(rows[0][0].as_ref().unwrap().duration_ms, u64::MAX - 1);
         assert_eq!(rows[0].len(), 3);
         assert_eq!(rows.len(), 1);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn v045_state_ignores_noncredential_failures_and_none_ref() {
+        let pool = pool();
+        let routes = vec![LlmRoute::new("p", "p", "m").with_credential_pool(pool.clone())];
+        let state = CredentialCooldownState::new(CredentialCooldownPolicy::default(), &routes);
+        let a = CredentialRef::Env { name: "A".into() };
+        for kind in [
+            LlmFailureKind::AuthMissing,
+            LlmFailureKind::QuotaExceeded,
+            LlmFailureKind::Transient,
+            LlmFailureKind::ProviderOverloaded,
+            LlmFailureKind::ContextOverflow,
+            LlmFailureKind::SchemaMismatch,
+            LlmFailureKind::InvalidRequest,
+            LlmFailureKind::UnsupportedFeature,
+            LlmFailureKind::NonRetryable,
+        ] {
+            let error = LlmError::provider(kind, None, None, Some(429), None, Some(500));
+            assert!(!state.record_failure(0, &pool, &a, &error));
+            assert!(!state.is_cooling(0, &pool, &a));
+        }
+        for error in [
+            LlmError::cancelled("cancel"),
+            LlmError::deadline_exceeded(5),
+            LlmError::unsupported("unsupported"),
+        ] {
+            assert!(!state.record_failure(0, &pool, &a, &error));
+        }
+        let none = CredentialPool::new(vec![CredentialRef::None]);
+        let routes = vec![LlmRoute::new("p", "p", "m").with_credential_pool(none.clone())];
+        let state = CredentialCooldownState::new(CredentialCooldownPolicy::default(), &routes);
+        assert!(!state.record_failure(0, &none, &CredentialRef::None, &rate(None)));
+        assert!(matches!(
+            state.select(0, &none, None),
+            CooldownSelection::Ready(CredentialRef::None)
+        ));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn v045_slots_are_isolated_by_route_and_driver_without_secret_keys() {
+        let secret = CredentialRef::InlineSecret {
+            value: "test-only-secret-A".into(),
+        };
+        let pool = CredentialPool::new(vec![secret.clone(), secret.clone()]);
+        let routes = vec![
+            LlmRoute::new("same", "p", "m").with_credential_pool(pool.clone()),
+            LlmRoute::new("same", "p", "m").with_credential_pool(pool.clone()),
+        ];
+        let state = CredentialCooldownState::new(CredentialCooldownPolicy::default(), &routes);
+        let other = CredentialCooldownState::new(CredentialCooldownPolicy::default(), &routes);
+        state.record_failure(0, &pool, &secret, &rate(None));
+        assert!(matches!(
+            state.select(0, &pool, None),
+            CooldownSelection::Unavailable {
+                retry_after_ms: Some(30_000)
+            }
+        ));
+        assert!(matches!(
+            state.select(1, &pool, None),
+            CooldownSelection::Ready(_)
+        ));
+        assert!(matches!(
+            other.select(0, &pool, None),
+            CooldownSelection::Ready(_)
+        ));
+        assert!(!format!("{state:?} {pool:?}").contains("test-only-secret-A"));
     }
 }

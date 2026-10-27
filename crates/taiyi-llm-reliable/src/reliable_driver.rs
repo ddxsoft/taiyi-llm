@@ -601,3 +601,103 @@ fn retry_delay_ms(policy: &LlmFallbackPolicy, attempt: usize, hint: Option<u64>)
         .min(policy.max_backoff_ms);
     Some(local.max(hint.unwrap_or(0)))
 }
+
+#[cfg(test)]
+mod cooldown_admission_tests {
+    use super::*;
+    use crate::CredentialCooldownPolicy;
+
+    #[derive(Clone)]
+    struct NeverFactory;
+    #[async_trait::async_trait]
+    impl LlmDriverFactory for NeverFactory {
+        async fn build_driver(&self, _: &LlmRoute) -> Result<Arc<dyn LlmDriver>, LlmError> {
+            panic!("cooled route must not call factory")
+        }
+    }
+    fn request() -> LlmRequest {
+        LlmRequest {
+            messages: vec![],
+            system: None,
+            tools: vec![],
+            response_format: None,
+            temperature: None,
+            max_tokens: None,
+            metadata: Default::default(),
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn v045_rechecks_candidate_before_factory() {
+        let b = CredentialRef::Env { name: "B".into() };
+        let pool = CredentialPool::new(vec![b.clone()]);
+        let runtime = ReliableLlmDriverBuilder::new(NeverFactory)
+            .routes(vec![
+                LlmRoute::new("p", "p", "m").with_credential_pool(pool.clone())
+            ])
+            .credential_cooldown(CredentialCooldownPolicy {
+                rate_limit_cooldown_ms: 1_000,
+                auth_rejected_cooldown_ms: 2_000,
+            })
+            .build()
+            .unwrap();
+        let mut run = Run::new(runtime, request());
+        run.credential = Some(b.clone());
+        run.selected = true;
+        let error = LlmError::provider(
+            LlmFailureKind::RateLimited {
+                retry_after_ms: None,
+            },
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        run.runtime
+            .cooldown
+            .as_ref()
+            .unwrap()
+            .record_failure(0, &pool, &b, &error);
+        assert_eq!(run.refresh_cooled_credential(), Some(1_000));
+        assert!(matches!(
+            run.driver().await,
+            Err(LlmError::Provider {
+                retry_after_ms: Some(1_000),
+                ..
+            })
+        ));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn v045_rechecks_and_replaces_candidate() {
+        let b = CredentialRef::Env { name: "B".into() };
+        let c = CredentialRef::Env { name: "C".into() };
+        let pool = CredentialPool::new(vec![b.clone(), c.clone()]);
+        let runtime = ReliableLlmDriverBuilder::new(NeverFactory)
+            .routes(vec![
+                LlmRoute::new("p", "p", "m").with_credential_pool(pool.clone())
+            ])
+            .credential_cooldown(CredentialCooldownPolicy::default())
+            .build()
+            .unwrap();
+        let mut run = Run::new(runtime, request());
+        run.credential = Some(b.clone());
+        run.selected = true;
+        let error = LlmError::provider(
+            LlmFailureKind::RateLimited {
+                retry_after_ms: None,
+            },
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        run.runtime
+            .cooldown
+            .as_ref()
+            .unwrap()
+            .record_failure(0, &pool, &b, &error);
+        assert_eq!(run.refresh_cooled_credential(), None);
+        assert_eq!(run.credential, Some(c));
+    }
+}

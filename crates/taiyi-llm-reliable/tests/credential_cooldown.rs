@@ -362,3 +362,282 @@ async fn v045_stream_after_visible_event_records_without_replay() {
         assert!(!rig.suppress.is_suppressed("p").await);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn v045_inflight_success_does_not_clear_newer_failure() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let rig = Rig::new(
+        vec![
+            Outcome::Wait {
+                started: started.clone(),
+                release: release.clone(),
+            },
+            rate(),
+            Outcome::Pass,
+            Outcome::Pass,
+        ],
+        routes(pool(&["A"])),
+        true,
+        LlmFallbackPolicy {
+            max_attempts_per_route: 1,
+            ..policy()
+        },
+    );
+    let driver = rig.driver.clone();
+    let first = tokio::spawn(async move { driver.complete(request()).await });
+    started.notified().await;
+    rig.driver.complete(request()).await.unwrap();
+    release.notify_one();
+    first.await.unwrap().unwrap();
+    rig.driver.complete(request()).await.unwrap();
+    let ids: Vec<_> = rig.issued().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["p", "p", "q", "q"]);
+}
+#[tokio::test(start_paused = true)]
+async fn v045_deadline_does_not_invent_credential_failure() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let rig = Rig::new(
+        vec![
+            Outcome::Wait {
+                started: started.clone(),
+                release,
+            },
+            Outcome::Pass,
+        ],
+        routes(pool(&["A"])),
+        true,
+        policy(),
+    );
+    let mut req = request();
+    req.metadata.total_timeout_ms = Some(5);
+    let driver = rig.driver.clone();
+    let call = tokio::spawn(async move { driver.complete(req).await });
+    started.notified().await;
+    tokio::time::advance(Duration::from_millis(5)).await;
+    assert!(matches!(
+        call.await.unwrap(),
+        Err(LlmError::DeadlineExceeded { timeout_ms: 5 })
+    ));
+    rig.driver.complete(request()).await.unwrap();
+    assert_eq!(rig.issued().len(), 2);
+    assert!(rig.issued().iter().all(|(id, _)| id == "p"));
+    assert!(rig.sink.events().is_empty());
+    assert!(!rig.suppress.is_suppressed("p").await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn v045_retry_after_remains_bounded_for_complete_and_stream() {
+    let cases = [
+        (None, None, true, 0_u128),
+        (Some(10), Some(20), true, 20),
+        (Some(20), Some(10), true, 20),
+        (Some(0), Some(0), true, 0),
+        (Some(100), None, true, 100),
+        (Some(101), None, false, 0),
+        (None, Some(u64::MAX), false, 0),
+    ];
+    for streaming in [false, true] {
+        for (outer, inner, rotates, waited_ms) in cases {
+            let rig = Rig::new(
+                vec![
+                    Outcome::Fail {
+                        kind: LlmFailureKind::RateLimited {
+                            retry_after_ms: inner,
+                        },
+                        hint: outer,
+                        at_factory: false,
+                    },
+                    Outcome::Pass,
+                    Outcome::Pass,
+                ],
+                routes(pool(&["A", "B"])),
+                true,
+                policy(),
+            );
+            let before = tokio::time::Instant::now();
+            if streaming {
+                assert!(rig
+                    .driver
+                    .stream(request())
+                    .collect::<Vec<_>>()
+                    .await
+                    .iter()
+                    .all(Result::is_ok));
+            } else {
+                rig.driver.complete(request()).await.unwrap();
+            }
+            assert_eq!(before.elapsed().as_millis(), waited_ms);
+            assert_eq!(rig.issued()[1].0, if rotates { "p" } else { "q" });
+            assert!(!rig.suppress.is_suppressed("p").await);
+            rig.driver.complete(request()).await.unwrap();
+            assert_eq!(
+                rig.issued().last().unwrap().1,
+                Some(CredentialRef::Env { name: "B".into() })
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v045_deadline_during_backoff_preserves_observed_failure() {
+    let rig = Rig::new(
+        vec![rate(), Outcome::Pass],
+        routes(pool(&["A", "B"])),
+        true,
+        LlmFallbackPolicy {
+            base_backoff_ms: 20,
+            ..policy()
+        },
+    );
+    let mut req = request();
+    req.metadata.total_timeout_ms = Some(5);
+    assert!(matches!(
+        rig.driver.complete(req).await,
+        Err(LlmError::DeadlineExceeded { timeout_ms: 5 })
+    ));
+    rig.driver.complete(request()).await.unwrap();
+    assert_eq!(rig.issued().len(), 2);
+    assert_eq!(
+        rig.issued()[1].1,
+        Some(CredentialRef::Env { name: "B".into() })
+    );
+    assert!(!rig.suppress.is_suppressed("p").await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn v045_multiple_cold_routes_preserve_real_error_precedence() {
+    let rig = Rig::new(
+        vec![
+            rate(),
+            Outcome::Fail {
+                kind: LlmFailureKind::AuthRejected,
+                hint: None,
+                at_factory: false,
+            },
+            Outcome::Fail {
+                kind: LlmFailureKind::Transient,
+                hint: None,
+                at_factory: false,
+            },
+        ],
+        vec![
+            LlmRoute::new("p", "provider", "m").with_credential_pool(pool(&["A"])),
+            LlmRoute::new("q", "fallback", "m").with_credential_pool(pool(&["B"])),
+        ],
+        true,
+        LlmFallbackPolicy {
+            max_attempts_per_route: 1,
+            ..policy()
+        },
+    );
+    assert!(matches!(
+        rig.driver.complete(request()).await,
+        Err(LlmError::Provider {
+            kind: LlmFailureKind::AuthRejected,
+            ..
+        })
+    ));
+    assert_eq!(rig.issued().len(), 2);
+    let events = rig.sink.events().len();
+    assert!(
+        matches!(rig.driver.complete(request()).await, Err(LlmError::Provider {
+        kind: LlmFailureKind::RateLimited { retry_after_ms: Some(1_000) },
+        provider_id: Some(ref id), status: None, ..
+    }) if id == "provider")
+    );
+    assert_eq!(rig.issued().len(), 2);
+    assert_eq!(rig.sink.events().len(), events);
+    tokio::time::advance(Duration::from_millis(1_000)).await;
+    assert!(matches!(
+        rig.driver.complete(request()).await,
+        Err(LlmError::Provider {
+            kind: LlmFailureKind::Transient,
+            retry_after_ms: None,
+            body_excerpt: None,
+            ..
+        })
+    ));
+    assert_eq!(rig.issued().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn v045_cancellation_drop_and_message_end_do_not_cool_credentials() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let rig = Rig::new(
+        vec![
+            Outcome::Wait { started, release },
+            Outcome::Pass,
+            Outcome::Pass,
+        ],
+        routes(pool(&["A"])),
+        true,
+        policy(),
+    );
+    let mut cancelled = request();
+    cancelled.metadata.cancellation = Some(LlmCancellation {
+        reason: Some("test".into()),
+    });
+    assert!(matches!(
+        rig.driver.complete(cancelled.clone()).await,
+        Err(LlmError::Cancelled { .. })
+    ));
+    let cancelled_items = rig.driver.stream(cancelled).collect::<Vec<_>>().await;
+    assert!(matches!(
+        cancelled_items.as_slice(),
+        [Err(LlmError::Cancelled { .. })]
+    ));
+    assert!(rig.issued().is_empty());
+    let mut output = rig.driver.stream(request());
+    let mut next = Box::pin(output.next());
+    assert!(futures_util::poll!(next.as_mut()).is_pending());
+    drop(next);
+    drop(output);
+    let mut success = request();
+    success.metadata.total_timeout_ms = Some(100);
+    let items = rig.driver.stream(success).collect::<Vec<_>>().await;
+    assert!(matches!(
+        items.as_slice(),
+        [Ok(LlmStreamEvent::MessageEnd { .. })]
+    ));
+    rig.driver.complete(request()).await.unwrap();
+    assert_eq!(rig.issued().len(), 3);
+    assert!(rig.issued().iter().all(|(id, _)| id == "p"));
+    assert!(rig.sink.events().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn v045_unidentified_credentials_preserve_legacy_suppression() {
+    for credential_pool in [
+        None,
+        Some(pool(&[])),
+        Some(CredentialPool::new(vec![CredentialRef::None])),
+    ] {
+        let mut primary = LlmRoute::new("p", "provider", "m");
+        primary.credential_pool = credential_pool;
+        let rig = Rig::new(
+            vec![
+                Outcome::Fail {
+                    kind: LlmFailureKind::AuthRejected,
+                    hint: None,
+                    at_factory: false,
+                },
+                Outcome::Pass,
+                Outcome::Pass,
+            ],
+            vec![primary, LlmRoute::new("q", "fallback", "m")],
+            true,
+            LlmFallbackPolicy {
+                max_attempts_per_route: 1,
+                ..policy()
+            },
+        );
+        rig.driver.complete(request()).await.unwrap();
+        rig.driver.complete(request()).await.unwrap();
+        assert!(rig.suppress.is_suppressed("p").await);
+        let ids: Vec<_> = rig.issued().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, ["p", "q", "q"]);
+    }
+}
