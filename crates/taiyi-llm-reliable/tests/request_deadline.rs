@@ -1,4 +1,4 @@
-use futures_util::{stream, Stream};
+use futures_util::{stream, Stream, StreamExt};
 use std::{
     collections::VecDeque,
     pin::Pin,
@@ -433,5 +433,249 @@ async fn v044_complete_bounds_sink_and_drops_pending_execution() {
         assert_eq!(rig.live(), 0);
         tokio::time::advance(Duration::from_millis(200)).await;
         assert_eq!(rig.factory.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v044_stream_deadline_before_and_after_visible_events() {
+    for first in [
+        None,
+        Some(LlmStreamEvent::MessageStart),
+        Some(LlmStreamEvent::Usage(LlmUsage {
+            input_tokens: None,
+            output_tokens: None,
+            total_tokens: None,
+        })),
+        Some(LlmStreamEvent::TextDelta("partial".into())),
+        Some(LlmStreamEvent::ThinkingDelta("partial".into())),
+        Some(LlmStreamEvent::ToolCallStart {
+            id: "call".into(),
+            name: "lookup".into(),
+        }),
+        Some(LlmStreamEvent::ToolCallArgumentsDelta {
+            id: "call".into(),
+            delta: "{".into(),
+        }),
+        Some(LlmStreamEvent::ToolCallEnd { id: "call".into() }),
+    ] {
+        let mut plan = Attempt::ok(80);
+        plan.events = first
+            .clone()
+            .into_iter()
+            .map(|e| (0, Step::Event(e)))
+            .collect();
+        plan.events.push((
+            80,
+            Step::Event(LlmStreamEvent::MessageEnd {
+                finish_reason: None,
+            }),
+        ));
+        let rig = Rig::new(vec![plan]);
+        let driver = rig.builder(2, 0).build().unwrap();
+        let start = Instant::now();
+        let mut events = driver.stream(request(Some(50)));
+        if let Some(first) = first {
+            assert_eq!(events.next().await.unwrap().unwrap(), first);
+            tokio::time::advance(Duration::from_millis(50)).await;
+        }
+        assert!(matches!(
+            events.next().await,
+            Some(Err(LlmError::DeadlineExceeded { timeout_ms: 50 }))
+        ));
+        assert_eq!(start.elapsed(), Duration::from_millis(50));
+        assert_eq!(rig.live(), 0);
+        assert!(events.next().await.is_none());
+        assert!(events.next().await.is_none());
+        assert_eq!(rig.factory.calls.lock().unwrap().len(), 1);
+        assert!(rig.sink.events().is_empty());
+        assert!(!rig.suppress.is_suppressed("p").await);
+        assert_eq!(*rig.factory.seen.lock().unwrap(), vec![(Some(2_000), None)]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v044_stream_starts_on_first_poll_and_finishes_at_message_end() {
+    let rig = Rig::new(vec![Attempt::ok(20)]);
+    let driver = rig.builder(1, 0).build().unwrap();
+    let mut events = driver.stream(request(Some(50)));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    assert!(rig.factory.calls.lock().unwrap().is_empty());
+    assert!(matches!(
+        events.next().await,
+        Some(Ok(LlmStreamEvent::MessageStart))
+    ));
+    tokio::time::advance(Duration::from_millis(20)).await;
+    assert!(matches!(
+        events.next().await,
+        Some(Ok(LlmStreamEvent::MessageEnd { .. }))
+    ));
+    assert_eq!(rig.live(), 0); // 不依赖再 poll 一次 EOF 才释放。
+    tokio::time::advance(Duration::from_millis(100)).await;
+    assert!(events.next().await.is_none());
+}
+#[tokio::test(start_paused = true)]
+async fn v044_stream_fallback_uses_original_deadline() {
+    let mut fallback = Attempt::ok(40);
+    fallback.events = vec![(
+        40,
+        Step::Event(LlmStreamEvent::MessageEnd {
+            finish_reason: None,
+        }),
+    )];
+    let rig = Rig::new(vec![Attempt::fail(30, LlmFailureKind::Transient), fallback]);
+    let driver = rig.builder(1, 0).build().unwrap();
+    let start = Instant::now();
+    let mut events = driver.stream(request(Some(50)));
+    assert!(matches!(
+        events.next().await,
+        Some(Err(LlmError::DeadlineExceeded { timeout_ms: 50 }))
+    ));
+    assert_eq!(start.elapsed(), Duration::from_millis(50));
+    assert_eq!(
+        rig.factory
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|x| x.0.as_str())
+            .collect::<Vec<_>>(),
+        vec!["p", "f"]
+    );
+    assert!(rig.suppress.is_suppressed("p").await);
+    assert!(!rig.suppress.is_suppressed("f").await);
+    assert_eq!(rig.live(), 0);
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn v044_stream_bounds_internal_awaits() {
+    let cases = vec![
+        (
+            "factory",
+            vec![Attempt {
+                build_ms: 100,
+                ..Attempt::ok(0)
+            }],
+            50,
+            1,
+        ),
+        (
+            "hint",
+            vec![Attempt::fail(
+                0,
+                LlmFailureKind::RateLimited {
+                    retry_after_ms: Some(80),
+                },
+            )],
+            30,
+            1,
+        ),
+        (
+            "rotation",
+            vec![
+                Attempt {
+                    build_ms: 10,
+                    ..Attempt::fail(
+                        10,
+                        LlmFailureKind::RateLimited {
+                            retry_after_ms: Some(20),
+                        },
+                    )
+                },
+                Attempt {
+                    build_ms: 10,
+                    ..Attempt::ok(100)
+                },
+            ],
+            45,
+            2,
+        ),
+        (
+            "sink",
+            vec![Attempt::fail(0, LlmFailureKind::Transient)],
+            30,
+            1,
+        ),
+    ];
+    for (name, plans, budget, calls) in cases {
+        let rig = Rig::new(plans);
+        let mut builder = rig.builder(2, 0);
+        if name == "sink" {
+            builder = builder.event_sink(Arc::new(SlowSink(rig.factory.live.clone())));
+        }
+        let driver = builder.build().unwrap();
+        let start = Instant::now();
+        let mut events = driver.stream(request(Some(budget)));
+        assert!(matches!(events.next().await,
+            Some(Err(LlmError::DeadlineExceeded { timeout_ms })) if timeout_ms == budget));
+        assert_eq!(start.elapsed(), Duration::from_millis(budget), "{name}");
+        assert_eq!(rig.factory.calls.lock().unwrap().len(), calls, "{name}");
+        assert_eq!(rig.live(), 0, "{name}");
+        assert!(events.next().await.is_none());
+        assert!(!rig.suppress.is_suppressed("p").await);
+        assert!(!rig.suppress.is_suppressed("f").await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v044_stream_validation_boundary_drop_and_default() {
+    for budget in [0, u64::MAX] {
+        let rig = Rig::new(vec![Attempt::ok(100)]);
+        let driver = rig.builder(1, 0).build().unwrap();
+        let mut events = driver.stream(request(Some(budget)));
+        assert!(matches!(
+            events.next().await,
+            Some(Err(LlmError::Unsupported { .. }))
+        ));
+        assert!(events.next().await.is_none());
+        assert!(rig.factory.calls.lock().unwrap().is_empty());
+    }
+    let rig = Rig::new(vec![Attempt::ok(100)]);
+    let driver = rig.builder(1, 0).build().unwrap();
+    let mut req = request(Some(0));
+    req.metadata.cancellation = Some(LlmCancellation { reason: None });
+    assert!(matches!(
+        driver.stream(req).next().await,
+        Some(Err(LlmError::Cancelled { .. }))
+    ));
+    assert!(rig.factory.calls.lock().unwrap().is_empty());
+    for first_visible in [false, true] {
+        let mut plan = Attempt::ok(100);
+        if !first_visible {
+            plan.events.remove(0);
+        }
+        let rig = Rig::new(vec![plan]);
+        let driver = rig.builder(1, 0).build().unwrap();
+        let mut events = driver.stream(request(Some(50)));
+        if first_visible {
+            events.next().await.unwrap().unwrap();
+        } else {
+            let mut next = Box::pin(events.next());
+            assert!(futures_util::poll!(next.as_mut()).is_pending());
+            drop(next);
+        }
+        assert_eq!(rig.live(), 1);
+        drop(events);
+        assert_eq!(rig.live(), 0);
+        tokio::time::advance(Duration::from_millis(200)).await;
+        assert_eq!(rig.factory.calls.lock().unwrap().len(), 1);
+    }
+    for budget in [None, Some(50)] {
+        let mut plan = Attempt::ok(50);
+        plan.events.remove(0);
+        let rig = Rig::new(vec![plan]);
+        let driver = rig.builder(1, 0).build().unwrap();
+        let mut events = driver.stream(request(budget));
+        match budget {
+            None => assert!(matches!(
+                events.next().await,
+                Some(Ok(LlmStreamEvent::MessageEnd { .. }))
+            )),
+            Some(_) => assert!(matches!(
+                events.next().await,
+                Some(Err(LlmError::DeadlineExceeded { .. }))
+            )),
+        }
+        assert!(events.next().await.is_none());
     }
 }

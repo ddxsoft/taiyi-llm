@@ -106,8 +106,14 @@ where
 
     fn stream(
         &self,
-        req: LlmRequest,
+        mut req: LlmRequest,
     ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        if req.metadata.cancellation.is_some() {
+            return Box::pin(stream::once(async {
+                Err(LlmError::cancelled("request cancelled"))
+            }));
+        }
+        let timeout_ms = req.metadata.total_timeout_ms.take();
         let state = StreamRun {
             run: Run::streaming(self.clone_runtime(), req),
             upstream: None,
@@ -115,7 +121,7 @@ where
             saw_end: false,
             done: false,
         };
-        Box::pin(stream::unfold(state, |mut state| async move {
+        let inner: ProviderStream = Box::pin(stream::unfold(state, |mut state| async move {
             if state.done {
                 return None;
             }
@@ -168,7 +174,8 @@ where
                     }
                 }
             }
-        }))
+        }));
+        crate::deadline::stream_with_deadline(inner, timeout_ms)
     }
 }
 
