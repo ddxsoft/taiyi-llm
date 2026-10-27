@@ -1,6 +1,23 @@
 use taiyi_llm_core::{LlmError, LlmFailureKind};
 
 #[test]
+fn v044_deadline_error_has_distinct_serialized_shape() {
+    let error = LlmError::deadline_exceeded(60_000);
+    let value = serde_json::to_value(&error).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "DeadlineExceeded": { "timeout_ms": 60_000 }
+        })
+    );
+    let restored: LlmError = serde_json::from_value(value).unwrap();
+    assert!(matches!(
+        restored,
+        LlmError::DeadlineExceeded { timeout_ms: 60_000 }
+    ));
+}
+
+#[test]
 fn provider_error_display_uses_excerpt_not_secret_body() {
     let err = LlmError::provider(
         LlmFailureKind::AuthRejected,

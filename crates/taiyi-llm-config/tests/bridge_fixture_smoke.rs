@@ -35,6 +35,7 @@ fn host_decision_fixture_deserializes_to_llm_request() {
     assert_eq!(request.temperature, Some(0.0));
     assert_eq!(request.max_tokens, Some(512));
     assert_eq!(request.metadata.timeout_override_ms, Some(30_000));
+    assert_eq!(request.metadata.total_timeout_ms, Some(60_000));
     assert_eq!(
         request.metadata.tags.get("host").map(String::as_str),
         Some(concat!("agent", "os"))
@@ -61,6 +62,7 @@ fn zen_agent_tool_call_fixture_deserializes_to_llm_request() {
         Some(expected_request_id.as_str())
     );
     assert_eq!(request.tools.len(), 1);
+    assert_eq!(request.metadata.total_timeout_ms, None);
 }
 
 #[test]

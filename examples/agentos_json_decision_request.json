@@ -23,6 +23,7 @@
     "request_id": "agentos-decision-req-1",
     "route_id": null,
     "timeout_override_ms": 30000,
+    "total_timeout_ms": 60000,
     "cancellation": null,
     "tags": {
       "host": "agentos",

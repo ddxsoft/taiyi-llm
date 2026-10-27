@@ -281,7 +281,10 @@ impl<F: LlmDriverFactory> Run<F> {
         error: LlmError,
         phase: Option<LlmStreamPhase>,
     ) -> Result<(), LlmError> {
-        if matches!(error, LlmError::Cancelled { .. }) {
+        if matches!(
+            error,
+            LlmError::Cancelled { .. } | LlmError::DeadlineExceeded { .. }
+        ) {
             return Err(error);
         }
         let route = &self.runtime.routes[self.index];
@@ -389,6 +392,7 @@ fn failure_kind(error: &LlmError) -> LlmFailureKind {
         LlmError::Provider { kind, .. } => kind.clone(),
         LlmError::Unsupported { .. } => LlmFailureKind::UnsupportedFeature,
         LlmError::Cancelled { .. } => LlmFailureKind::NonRetryable,
+        LlmError::DeadlineExceeded { .. } => LlmFailureKind::NonRetryable,
     }
 }
 

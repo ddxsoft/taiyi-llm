@@ -61,9 +61,16 @@ pub enum LlmError {
 
     #[error("llm request was cancelled: {message}")]
     Cancelled { message: String },
+
+    #[error("llm request deadline exceeded after {timeout_ms}ms")]
+    DeadlineExceeded { timeout_ms: u64 },
 }
 
 impl LlmError {
+    pub fn deadline_exceeded(timeout_ms: u64) -> Self {
+        Self::DeadlineExceeded { timeout_ms }
+    }
+
     pub fn provider(
         kind: LlmFailureKind,
         provider_id: Option<String>,

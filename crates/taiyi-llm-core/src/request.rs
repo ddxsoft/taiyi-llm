@@ -57,6 +57,10 @@ pub struct LlmRequestMetadata {
     pub request_id: Option<String>,
     pub route_id: Option<String>,
     pub timeout_override_ms: Option<u64>,
+    /// Total wall-clock budget for one ReliableLlmDriver execution.
+    /// Starts at first poll; raw adapters do not enforce this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_timeout_ms: Option<u64>,
     pub cancellation: Option<LlmCancellation>,
     pub tags: BTreeMap<String, String>,
 }

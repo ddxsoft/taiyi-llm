@@ -3,6 +3,22 @@ use std::collections::BTreeMap;
 use taiyi_llm_core::{LlmContentBlock, LlmImageSource, LlmMessage, LlmRequest, LlmRequestMetadata};
 
 #[test]
+fn v044_metadata_preserves_old_json_and_roundtrips_total_timeout() {
+    let old = serde_json::json!({
+        "request_id": null, "route_id": null,
+        "timeout_override_ms": null, "cancellation": null, "tags": {}
+    });
+    let mut metadata: LlmRequestMetadata = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(metadata.total_timeout_ms, None);
+    assert_eq!(serde_json::to_value(&metadata).unwrap(), old);
+    metadata.timeout_override_ms = Some(30_000);
+    metadata.total_timeout_ms = Some(60_000);
+    let json = serde_json::to_value(&metadata).unwrap();
+    let restored: LlmRequestMetadata = serde_json::from_value(json).unwrap();
+    assert_eq!(restored, metadata);
+}
+
+#[test]
 fn request_uses_top_level_system_prompt_only() {
     let req = LlmRequest {
         system: Some(vec![LlmContentBlock::Text("You are careful.".to_string())]),
@@ -42,6 +58,7 @@ fn request_metadata_supports_timeout_and_tags() {
         request_id: Some("req-1".to_string()),
         route_id: Some("primary".to_string()),
         timeout_override_ms: Some(45_000),
+        total_timeout_ms: None,
         cancellation: None,
         tags,
     };
