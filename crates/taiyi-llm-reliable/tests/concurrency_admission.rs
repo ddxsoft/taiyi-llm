@@ -416,3 +416,288 @@ async fn v046_stream_terminal_result_releases_without_another_poll() {
         assert!(rig.sink.events().is_empty()); // 可见事件后没有 retry / fallback。
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn v046_deadline_validation_precedes_admission_and_deadline_releases() {
+    let rig = Rig::new(vec![Plan::wait(Gate::default()), Plan::ok()], Some(1));
+    let mut held = Box::pin(rig.driver.complete(request()));
+    assert!(futures_util::poll!(held.as_mut()).is_pending());
+    let mut bad = request();
+    bad.metadata.total_timeout_ms = Some(0);
+    assert!(matches!(
+        rig.driver.complete(bad.clone()).await,
+        Err(LlmError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        rig.driver.stream(bad.clone()).next().await,
+        Some(Err(LlmError::Unsupported { .. }))
+    ));
+    bad.metadata.cancellation = Some(LlmCancellation { reason: None });
+    assert!(matches!(
+        rig.driver.complete(bad.clone()).await,
+        Err(LlmError::Cancelled { .. })
+    ));
+    assert!(matches!(
+        rig.driver.stream(bad).next().await,
+        Some(Err(LlmError::Cancelled { .. }))
+    ));
+    assert_eq!(rig.calls(), 1);
+    drop(held);
+    rig.driver.complete(request()).await.unwrap();
+    for mode in 0..3 {
+        let mut plan = Plan::wait(Gate::default());
+        if mode == 2 {
+            plan.steps
+                .insert(0, Step::Event(LlmStreamEvent::MessageStart));
+        }
+        let rig = Rig::new(vec![plan, Plan::ok()], Some(1));
+        let mut req = request();
+        req.metadata.total_timeout_ms = Some(5);
+        if mode != 0 {
+            let mut events = rig.driver.stream(req);
+            if mode == 2 {
+                events.next().await.unwrap().unwrap();
+            }
+            assert!(matches!(
+                events.next().await,
+                Some(Err(LlmError::DeadlineExceeded { timeout_ms: 5 }))
+            ));
+            assert_eq!(rig.live(), 0);
+            rig.driver.complete(request()).await.unwrap();
+            assert!(events.next().await.is_none());
+        } else {
+            assert!(matches!(
+                rig.driver.complete(req).await,
+                Err(LlmError::DeadlineExceeded { timeout_ms: 5 })
+            ));
+            assert_eq!(rig.live(), 0);
+            rig.driver.complete(request()).await.unwrap();
+        }
+        assert!(rig.sink.events().is_empty());
+        assert!(!rig.suppress.is_suppressed("p").await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v046_deadline_tie_releases_before_delivering_the_error() {
+    for streaming in [false, true] {
+        let gate = Gate::default();
+        let rig = Rig::new(vec![Plan::wait(gate.clone()), Plan::ok()], Some(1));
+        let mut req = request();
+        req.metadata.total_timeout_ms = Some(5);
+        if streaming {
+            let mut events = rig.driver.stream(req);
+            let mut next = Box::pin(events.next());
+            assert!(futures_util::poll!(next.as_mut()).is_pending());
+            tokio::time::advance(Duration::from_millis(5)).await;
+            gate.release.notify_one();
+            assert!(matches!(
+                next.await,
+                Some(Err(LlmError::DeadlineExceeded { timeout_ms: 5 }))
+            ));
+            assert_eq!(rig.live(), 0);
+            rig.driver.complete(request()).await.unwrap();
+            assert!(events.next().await.is_none());
+        } else {
+            let mut next = Box::pin(rig.driver.complete(req));
+            assert!(futures_util::poll!(next.as_mut()).is_pending());
+            tokio::time::advance(Duration::from_millis(5)).await;
+            gate.release.notify_one();
+            assert!(matches!(
+                next.await,
+                Err(LlmError::DeadlineExceeded { timeout_ms: 5 })
+            ));
+            assert_eq!(rig.live(), 0);
+            rig.driver.complete(request()).await.unwrap();
+        }
+    }
+}
+
+async fn invoke(driver: &impl LlmDriver, streaming: bool) -> Result<(), LlmError> {
+    if streaming {
+        let mut events = driver.stream(request());
+        while let Some(event) = events.next().await {
+            event?;
+        }
+        Ok(())
+    } else {
+        driver.complete(request()).await.map(|_| ())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v046_backoff_rotation_and_fallback_keep_the_original_permit() {
+    for streaming in [false, true] {
+        for (kind, attempts, cooldown) in [
+            (LlmFailureKind::Transient, 2, false),
+            (
+                LlmFailureKind::RateLimited {
+                    retry_after_ms: None,
+                },
+                2,
+                true,
+            ),
+            (LlmFailureKind::ContextOverflow, 1, false),
+        ] {
+            let gate = Gate::default();
+            let rig = Rig::configured(
+                vec![Plan::error(kind), Plan::wait(gate.clone()), Plan::ok()],
+                Some(1),
+                cooldown,
+                LlmFallbackPolicy {
+                    max_attempts_per_route: attempts,
+                    base_backoff_ms: 20,
+                    ..policy()
+                },
+            );
+            let mut held = Box::pin(invoke(rig.driver.as_ref(), streaming));
+            assert!(futures_util::poll!(held.as_mut()).is_pending());
+            assert_busy(rig.driver.complete(request()).await.unwrap_err());
+            tokio::time::advance(Duration::from_millis(20)).await;
+            assert!(futures_util::poll!(held.as_mut()).is_pending());
+            assert_eq!(rig.calls(), 2);
+            let expected_route = if attempts == 1 { "f" } else { "p" };
+            assert_eq!(rig.factory.issued.lock().unwrap()[1].0, expected_route);
+            assert_busy(rig.driver.complete(request()).await.unwrap_err());
+            gate.release.notify_one();
+            held.await.unwrap();
+            rig.driver.complete(request()).await.unwrap();
+        }
+    }
+}
+
+struct GateSink(Gate);
+#[async_trait::async_trait]
+impl LlmFallbackEventSink for GateSink {
+    async fn record(&self, _: LlmFallbackEvent) -> Result<(), LlmError> {
+        self.0.wait().await;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn v046_sink_wait_holds_capacity_and_drop_releases() {
+    let rig = Rig::new(
+        vec![Plan::error(LlmFailureKind::Transient), Plan::ok()],
+        Some(1),
+    );
+    let driver = ReliableLlmDriverBuilder::new(rig.factory.clone())
+        .routes(routes())
+        .max_concurrent_requests(1)
+        .event_sink(Arc::new(GateSink(Gate::default())))
+        .build()
+        .unwrap();
+    let mut held = Box::pin(driver.complete(request()));
+    assert!(futures_util::poll!(held.as_mut()).is_pending());
+    assert_busy(driver.complete(request()).await.unwrap_err());
+    assert_eq!(rig.calls(), 1);
+    drop(held);
+    driver.complete(request()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn v046_observed_cooldown_survives_deadline_and_busy_is_not_a_failure() {
+    let rig = Rig::configured(
+        vec![
+            Plan::error(LlmFailureKind::RateLimited {
+                retry_after_ms: None,
+            }),
+            Plan::wait(Gate::default()),
+            Plan::ok(),
+        ],
+        Some(1),
+        true,
+        LlmFallbackPolicy {
+            base_backoff_ms: 20,
+            ..policy()
+        },
+    );
+    let mut req = request();
+    req.metadata.total_timeout_ms = Some(5);
+    assert!(matches!(
+        rig.driver.complete(req).await,
+        Err(LlmError::DeadlineExceeded { timeout_ms: 5 })
+    ));
+    assert_eq!(rig.calls(), 1);
+    let mut next = Box::pin(rig.driver.complete(request()));
+    assert!(futures_util::poll!(next.as_mut()).is_pending());
+    assert_eq!(
+        rig.factory.issued.lock().unwrap()[1].1,
+        Some(CredentialRef::Env { name: "B".into() })
+    );
+    let count = rig.sink.events().len();
+    assert_busy(rig.driver.complete(request()).await.unwrap_err());
+    assert_eq!(rig.sink.events().len(), count);
+    assert_eq!(rig.calls(), 2);
+    assert!(!rig.suppress.is_suppressed("p").await);
+    drop(next);
+    rig.driver.complete(request()).await.unwrap();
+    assert_eq!(
+        rig.factory.issued.lock().unwrap()[2].1,
+        Some(CredentialRef::Env { name: "B".into() })
+    );
+}
+
+#[tokio::test]
+async fn v046_capacity_n_and_independent_builds() {
+    let rig = Rig::new(
+        vec![
+            Plan::wait(Gate::default()),
+            Plan::wait(Gate::default()),
+            Plan::ok(),
+            Plan::ok(),
+        ],
+        Some(2),
+    );
+    let clone = rig.driver.clone();
+    let mut a = Box::pin(rig.driver.complete(request()));
+    let mut b = Box::pin(clone.complete(request()));
+    assert!(futures_util::poll!(a.as_mut()).is_pending());
+    assert!(futures_util::poll!(b.as_mut()).is_pending());
+    assert_busy(rig.driver.complete(request()).await.unwrap_err());
+    let other = ReliableLlmDriverBuilder::new(rig.factory.clone())
+        .routes(routes())
+        .max_concurrent_requests(1)
+        .build()
+        .unwrap();
+    other.complete(request()).await.unwrap(); // 相同 factory / route / ref，不共享容量。
+    drop(a);
+    drop(b);
+    rig.driver.complete(request()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn v046_visible_credential_failure_cools_and_releases_without_replay() {
+    let rig = Rig::configured(
+        vec![
+            Plan::events(vec![
+                Step::Event(LlmStreamEvent::MessageStart),
+                Step::Error(LlmFailureKind::AuthRejected),
+            ]),
+            Plan::ok(),
+        ],
+        Some(1),
+        true,
+        policy(),
+    );
+    let mut events = rig.driver.stream(request());
+    events.next().await.unwrap().unwrap();
+    assert_busy(rig.driver.complete(request()).await.unwrap_err());
+    assert!(matches!(
+        events.next().await,
+        Some(Err(LlmError::Provider {
+            kind: LlmFailureKind::AuthRejected,
+            ..
+        }))
+    ));
+    assert_eq!(rig.live(), 0);
+    assert!(rig.sink.events().is_empty());
+    rig.driver.complete(request()).await.unwrap();
+    assert_eq!(rig.calls(), 2);
+    assert_eq!(
+        rig.factory.issued.lock().unwrap()[1].1,
+        Some(CredentialRef::Env { name: "B".into() })
+    );
+    assert!(!rig.suppress.is_suppressed("p").await);
+    assert!(events.next().await.is_none());
+}

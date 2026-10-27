@@ -73,6 +73,9 @@ impl<F> ReliableLlmDriverBuilder<F> {
 
     /// Limits complete calls and consumed streams together. Disabled unless set.
     /// A full driver rejects immediately; retries and fallback keep one permit.
+    /// Streams acquire on first poll and hold capacity while consumption is paused.
+    /// Build rejects values outside `1..=tokio::sync::Semaphore::MAX_PERMITS`;
+    /// repeated settings use the last value. Independent builds have separate limits.
     pub fn max_concurrent_requests(mut self, limit: usize) -> Self {
         self.max_concurrent_requests = Some(limit);
         self

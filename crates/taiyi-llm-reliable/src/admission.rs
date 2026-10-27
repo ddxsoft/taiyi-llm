@@ -1,6 +1,14 @@
-use std::sync::Arc;
-use taiyi_llm_core::{LlmError, LlmFailureKind};
+use std::{
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
+
+use futures_util::Stream;
+use taiyi_llm_core::{LlmError, LlmFailureKind, LlmStreamEvent};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use crate::deadline::EventStream;
 
 pub(crate) fn new_limiter(limit: Option<usize>) -> Result<Option<Arc<Semaphore>>, LlmError> {
     match limit {
@@ -38,13 +46,6 @@ pub(crate) fn try_admit(
         .transpose()
 }
 
-use crate::deadline::EventStream;
-use futures_util::Stream;
-use std::{
-    pin::Pin,
-    task::{Context, Poll},
-};
-use taiyi_llm_core::LlmStreamEvent;
 type Event = Result<LlmStreamEvent, LlmError>;
 
 struct AdmissionStream {
@@ -171,5 +172,35 @@ mod tests {
         drop(held);
         assert!(try_admit(Some(&clone)).is_ok());
         assert!(try_admit(None).unwrap().is_none());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn v046_parallel_try_admit_never_exceeds_capacity() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let limiter = new_limiter(Some(3)).unwrap().unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..16 {
+            let (limiter, active, peak) = (limiter.clone(), active.clone(), peak.clone());
+            tasks.push(tokio::spawn(async move {
+                for _ in 0..64 {
+                    if let Ok(permit) = try_admit(Some(&limiter)) {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        tokio::task::yield_now().await;
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        drop(permit);
+                    } else {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert!((1..=3).contains(&peak.load(Ordering::SeqCst)));
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(limiter.available_permits(), 3);
     }
 }
