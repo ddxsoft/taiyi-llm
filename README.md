@@ -32,11 +32,11 @@ cargo test --workspace --all-features --locked --offline --jobs 1
 cargo fmt --all -- --check
 ```
 
-当前版本说明见 [v0.4.4 发布说明](docs/architecture/v0.4.4/2026-10-27-v0.4.4-release-notes.md)，测试与宿主兼容证据见 [发布验证](docs/operations/v0.4.4-release-validation.md)。离线验证需要事先备齐锁定依赖。
+当前候选说明见 [v0.4.5 版本说明](docs/architecture/v0.4.5/2026-10-27-v0.4.5-release-notes.md)，测试与宿主兼容证据见 [候选验证](docs/operations/v0.4.5-release-validation.md)。离线验证需要事先备齐锁定依赖。
 
 ## 版本
 
-当前五个 workspace 包版本统一为 `0.4.4`，已发布 Git tag `v0.4.4`。AgentOS 与 zen-agent 的正式依赖仍为 `v0.4.3`，见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。升级 0.4.4 需要适配新增 metadata 字段和错误分支，见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
+当前五个 workspace 包版本统一为本地候选 `0.4.5`，尚未发布；最近已发布版本为 `v0.4.4`。AgentOS 与 zen-agent 的正式依赖仍为 `v0.4.3`，见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。从 v0.4.3 升级仍须完成 v0.4.4 的 metadata 字段与错误分支迁移，见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
 
 ## 运行行为
 
@@ -46,9 +46,11 @@ cargo fmt --all -- --check
 - 总时限从 future / stream 首次 poll 起算，截止优先于同刻结果；耗尽时返回 `DeadlineExceeded { timeout_ms }`，结束调用，不新增路由健康故障。单次 HTTP timeout 的含义和数值保留。
 - 启用总时限的流交付 `MessageEnd` 后立即释放；超时只交付一次错误，随后为 `None`。消费暂停计入预算，未 poll 的流不提前计时；无人消费时下次 poll 或 drop 才释放。计时为异步协作式机制，不能强制打断不让出执行权的同步代码。
 - 凭证池的克隆共享轮询状态。工厂通过传入路由的 `credential_pool.next_ref()` 解析本次凭证；凭证失败后可在尝试预算内切换并重建适配器。
+- 凭证冷却默认关闭；调用 `builder.credential_cooldown(CredentialCooldownPolicy::default())` 显式启用。已固定的 Env / InlineSecret 遇到结构化限流或认证拒绝，分别默认冷却 30 秒 / 60 秒；更长 Retry-After 延长限流冷却。状态在同一个 driver 的请求间共享，按路由隔离，到期恢复候选资格。
+- 所有凭证冷却时直接尝试后继路由，不等待或写入路由抑制。没有真实错误可返回时，使用现有 RateLimited 错误携带本路由剩余冷却快照，status 为 None；任意流事件交付后的凭证故障只更新状态并返回错误，不重放。
 - `ManualOnly` 线路抑制持续到 `clear()` 或重建运行时。`AfterTtlMs(t)` 在 `max(t, suppress_ttl_ms)` 后恢复。
 - 上下文超限、格式不匹配等请求级错误可按现有策略 fallback，但不写入共享路由抑制，后续请求仍可尝试原路由。
-- 结构化 `Retry-After` 不超过 `max_backoff_ms` 时，与本地退避取较大值等待；超过上限则只跳过本请求的该路由，无后继时保留原错误。同路由换凭证也遵守等待。默认上限仍为 100 ms；本版没有跨请求 cooldown。
+- 结构化 `Retry-After` 不超过 `max_backoff_ms` 时，与本地退避取较大值等待；超过上限则只跳过本请求的该路由，无后继时保留原错误。同路由换凭证也遵守等待。默认上限仍为 100 ms；启用凭证冷却不会绕过该限制。
 - 默认 fallback sink 不保存事件历史；需要记录时显式注入 `event_sink(...)`。`RecordingFallbackEventSink` 完整保存历史，适合测试和有限诊断，长期保留策略由宿主负责。
 - HTTP 默认累计响应预算仍为 1 MiB；长流须按宿主输出预算显式配置。`timeout_override_ms` 仍是单次尝试超时。
 - 成本排序要求已计价候选使用同一币种；关闭成本排序时保持调用者顺序。

@@ -1,9 +1,39 @@
-# 宿主依赖与接入指南（taiyi-llm v0.4.4）
+# 宿主依赖与接入指南（taiyi-llm v0.4.5 候选）
 
 > 更新：2026-10-27
 >
-> 状态：v0.4.4 Git tag 已发布；两个宿主的正式依赖仍为 v0.4.3
+> 状态：v0.4.5 本地候选已验证、尚未发布；v0.4.4 Git tag 已发布；两个原宿主的正式依赖仍为 v0.4.3
 > 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
+
+## v0.4.5 接入注意事项
+
+凭证冷却是增加的可选能力，默认关闭，不新增配置文件字段。由宿主在组装可靠 driver 时显式启用：
+
+```rust
+use taiyi_llm_reliable::{CredentialCooldownPolicy, ReliableLlmDriverBuilder};
+
+let driver = ReliableLlmDriverBuilder::new(factory)
+    .routes(routes)
+    .credential_cooldown(CredentialCooldownPolicy {
+        rate_limit_cooldown_ms: 30_000,
+        auth_rejected_cooldown_ms: 60_000,
+    })
+    .build()?;
+```
+
+两个时长各允许 `1..=4_294_967_295` 毫秒，非法 policy 在 build 时返回 `Unsupported`。默认 policy 即上例。只对已固定的 Env / InlineSecret 的结构化 `RateLimited` / `AuthRejected` 冷却；限流时长取配置与有效 Retry-After 的较大值，保留完整 u64 提示。缺凭证、None、瞬时错误或本地取消 / 总时限沿用原语义。
+
+复用同一个 driver 才能保留请求之间的冷却。内部请求克隆共享状态；独立 build 和不同路由位置互不影响，即使 provider/model、route_id 或 CredentialRef 相同。同一路由中相等的 ref 共享冷却。状态容量固定，不增加 secret 索引或持久化。不要为每个请求重新 build，也不需要为此增加全局 registry。
+
+工厂继续从传入路由的单元素 `credential_pool` 解析本次凭证，不缓存上一轮 key。AgentOS 的 `build_taiyi_model_runner_for_profile` 与 zen-agent 的 `from_runtime_projection_with_timeout` 均持有可复用的 `Arc<dyn LlmDriver>`，只需在原 builder 处显式启用。当前只在验证副本中启用，未改原宿主。
+
+全冷却时跳过本次路由，不调用工厂、不消耗尝试次数、不新增 RouteFailed 或路由抑制，继续 fallback。若有真实失败，优先返回最后一个真实错误；否则使用既有 `LlmError::Provider` / `RateLimited`，内外 `retry_after_ms` 为一个被跳过路由的最早剩余冷却快照，`status=None`、固定 body `credential_cooldown_active`。这不是实际 HTTP 429，也不是全部路由最终恢复时间的承诺。
+
+同路由轮换仍受 `max_attempts_per_route`、Retry-After / `max_backoff_ms` 和可选总时限约束。任何流事件交付后只同步记录符合条件的冷却并返回原错误，保持不重放。成功不清除其他并发请求新写入的冷却；准入前复查候选，但不会取消已开始的请求，也不提供并发限额或单探针恢复。
+
+**v0.4.3 → v0.4.5 累计迁移：** 正式 tag 发布后统一升级五包 Git tag / lockfile，并应用下面 v0.4.4 的 `total_timeout_ms: None` 与 `DeadlineExceeded` 映射迁移。冷却本身无需再次调整 metadata、错误枚举或事件字面量；启用是独立的宿主组装选择。保留原宿主 timeout 默认含义，不自动启用总时限或冷却。
+
+本地候选已按“默认关闭”和“显式开启”完成两个宿主副本验证，详细命令与证据见 [v0.4.5 候选验证](v0.4.5-release-validation.md)。这不代表正式 Git 来源升级已完成。
 
 ## v0.4.4 接入注意事项
 
