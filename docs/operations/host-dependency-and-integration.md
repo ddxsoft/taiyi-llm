@@ -1,8 +1,8 @@
-# 宿主依赖与接入指南（taiyi-llm v0.4.6 候选）
+# 宿主依赖与接入指南（taiyi-llm v0.4.6）
 
 > 更新：2026-10-27
 >
-> 状态：v0.4.6 本地候选已验证、尚未发布；v0.4.5 亦未发布；最近已发布 Git tag 为 v0.4.4；两个原宿主的正式依赖仍为 v0.4.3
+> 状态：v0.4.6 Git tag 与 GitHub Release 已发布；两个原宿主已完成 v0.4.6 正式 Git 依赖升级。各仓库推送状态见正式验证；v0.4.5 能力累计包含在 v0.4.6，未单独打 tag
 > 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
 
 ## v0.4.6 接入注意事项
@@ -28,9 +28,11 @@ stream 首次 poll 才准入，消费暂停仍占名额。启用时，MessageEnd
 
 **v0.4.3 → v0.4.6 累计迁移：** 正式 v0.4.6 tag 发布后统一升级五包 Git 来源和 lockfile，并应用 v0.4.4 的 `total_timeout_ms: None` 与 `DeadlineExceeded` 映射迁移。v0.4.5 冷却、v0.4.6 准入均默认关闭，升级依赖不会自动启用；不改变宿主 timeout 的原含义。
 
-两个普通副本的默认关闭 / 显式开启检查已完成，见 [v0.4.6 候选验证](v0.4.6-release-validation.md)。原宿主正式依赖仍为 v0.4.3，副本不代表正式升级。
+两个普通副本的默认关闭 / 显式开启检查见 [v0.4.6 候选验证](v0.4.6-release-validation.md)。正式发布后，两个原宿主均已完成累计迁移和五包 Git 依赖升级，正式 Git 模式相关 122 项通过，见 [正式发布与宿主升级验证](v0.4.6-host-upgrade-validation.md)。原宿主的冷却与并发准入仍保持默认关闭。
 
 ## v0.4.5 接入注意事项
+
+v0.4.5 未独立发布，以下冷却能力已累计随正式 v0.4.6 交付。
 
 凭证冷却是增加的可选能力，默认关闭，不新增配置文件字段。由宿主在组装可靠 driver 时显式启用：
 
@@ -50,7 +52,7 @@ let driver = ReliableLlmDriverBuilder::new(factory)
 
 复用同一个 driver 才能保留请求之间的冷却。内部请求克隆共享状态；独立 build 和不同路由位置互不影响，即使 provider/model、route_id 或 CredentialRef 相同。同一路由中相等的 ref 共享冷却。状态容量固定，不增加 secret 索引或持久化。不要为每个请求重新 build，也不需要为此增加全局 registry。
 
-工厂继续从传入路由的单元素 `credential_pool` 解析本次凭证，不缓存上一轮 key。AgentOS 的 `build_taiyi_model_runner_for_profile` 与 zen-agent 的 `from_runtime_projection_with_timeout` 均持有可复用的 `Arc<dyn LlmDriver>`，只需在原 builder 处显式启用。当前只在验证副本中启用，未改原宿主。
+工厂继续从传入路由的单元素 `credential_pool` 解析本次凭证，不缓存上一轮 key。AgentOS 的 `build_taiyi_model_runner_for_profile` 与 zen-agent 的 `from_runtime_projection_with_timeout` 均持有可复用的 `Arc<dyn LlmDriver>`，只需在原 builder 处显式启用。候选验证副本覆盖显式开启；原宿主正式升级后仍默认关闭。
 
 全冷却时跳过本次路由，不调用工厂、不消耗尝试次数、不新增 RouteFailed 或路由抑制，继续 fallback。若有真实失败，优先返回最后一个真实错误；否则使用既有 `LlmError::Provider` / `RateLimited`，内外 `retry_after_ms` 为一个被跳过路由的最早剩余冷却快照，`status=None`、固定 body `credential_cooldown_active`。这不是实际 HTTP 429，也不是全部路由最终恢复时间的承诺。
 
@@ -58,7 +60,7 @@ let driver = ReliableLlmDriverBuilder::new(factory)
 
 **v0.4.3 → v0.4.5 累计迁移：** 正式 tag 发布后统一升级五包 Git tag / lockfile，并应用下面 v0.4.4 的 `total_timeout_ms: None` 与 `DeadlineExceeded` 映射迁移。冷却本身无需再次调整 metadata、错误枚举或事件字面量；启用是独立的宿主组装选择。保留原宿主 timeout 默认含义，不自动启用总时限或冷却。
 
-本地候选已按“默认关闭”和“显式开启”完成两个宿主副本验证，详细命令与证据见 [v0.4.5 候选验证](v0.4.5-release-validation.md)。这不代表正式 Git 来源升级已完成。
+冷却的发布前副本证据见 [v0.4.5 候选验证](v0.4.5-release-validation.md)。原宿主的实际正式 Git 来源升级随 v0.4.6 完成，见 [正式验证](v0.4.6-host-upgrade-validation.md)。
 
 ## v0.4.4 接入注意事项
 
@@ -81,7 +83,7 @@ let response = reliable_driver.complete(request).await;
 
 启用总时限的流在 `MessageEnd` 后立即释放，之后不会追加超时。消费停止时没有后台任务主动关闭请求，下次 poll 或 drop 才释放；同步阻塞代码没有硬实时中断保证。单次 HTTP timeout 原义保留。
 
-候选 path 验证与真实 Git tag 接入分别登记于 [v0.4.4 发布验证](v0.4.4-release-validation.md)。正式 `v0.4.4` tag 可取得后，才能修改原宿主的五包 Git tag 和 lockfile、应用验证过的桥接迁移，并在真实 Git 模式重跑准入。当前不把验证副本写成原宿主已升级。
+v0.4.4 阶段的候选与发布状态见 [v0.4.4 发布验证](v0.4.4-release-validation.md)。两个原宿主现已在正式 v0.4.6 Git 模式完成上述累计桥接迁移和回归，见 [正式验证](v0.4.6-host-upgrade-validation.md)。
 
 ## v0.4.3 接入注意事项
 

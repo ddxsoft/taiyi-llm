@@ -36,7 +36,7 @@ cargo fmt --all -- --check
 
 ## 版本
 
-当前五个 workspace 包版本统一为本地候选 `0.4.6`，尚未发布；最近已发布版本为 `v0.4.4`。本版增加默认关闭的单 driver 调用并发上限，见 [版本说明](docs/architecture/v0.4.6/2026-10-27-v0.4.6-release-notes.md)与[候选验证](docs/operations/v0.4.6-release-validation.md)。AgentOS 与 zen-agent 的正式依赖仍为 `v0.4.3`，见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。从 v0.4.3 升级仍须完成 v0.4.4 的 metadata 字段与错误分支迁移，见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
+当前五个 workspace 包版本统一为已发布的 [`v0.4.6`](https://github.com/ddxsoft/taiyi-llm/releases/tag/v0.4.6)。本版增加默认关闭的单 driver 调用并发上限，并累计包含可选凭证冷却，见 [版本说明](docs/architecture/v0.4.6/2026-10-27-v0.4.6-release-notes.md)。AgentOS 与 zen-agent 的原工作区均已升级五包正式 Git 依赖至 `v0.4.6`，累计完成 v0.4.4 契约迁移，见 [发布与宿主升级验证](docs/operations/v0.4.6-host-upgrade-validation.md)。用法见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
 
 ## 运行行为
 
