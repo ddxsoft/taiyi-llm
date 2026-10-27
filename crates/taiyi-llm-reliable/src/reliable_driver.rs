@@ -19,6 +19,7 @@ pub struct ReliableLlmDriver<F> {
     event_sink: Arc<dyn LlmFallbackEventSink>,
     suppress: Arc<ProfileSuppressRegistry>,
     cooldown: Option<Arc<crate::cooldown::CredentialCooldownState>>,
+    admission: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 pub struct ReliableLlmDriverBuilder<F> {
@@ -28,6 +29,7 @@ pub struct ReliableLlmDriverBuilder<F> {
     event_sink: Arc<dyn LlmFallbackEventSink>,
     suppress: Arc<ProfileSuppressRegistry>,
     credential_cooldown: Option<crate::CredentialCooldownPolicy>,
+    max_concurrent_requests: Option<usize>,
 }
 
 impl<F> ReliableLlmDriverBuilder<F> {
@@ -39,6 +41,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
             event_sink: Arc::new(NoopFallbackEventSink),
             suppress: Arc::new(ProfileSuppressRegistry::default()),
             credential_cooldown: None,
+            max_concurrent_requests: None,
         }
     }
 
@@ -68,6 +71,13 @@ impl<F> ReliableLlmDriverBuilder<F> {
         self
     }
 
+    /// Limits complete calls and consumed streams together. Disabled unless set.
+    /// A full driver rejects immediately; retries and fallback keep one permit.
+    pub fn max_concurrent_requests(mut self, limit: usize) -> Self {
+        self.max_concurrent_requests = Some(limit);
+        self
+    }
+
     pub fn build(self) -> Result<ReliableLlmDriver<F>, LlmError> {
         if self.policy.max_attempts_per_route == 0 {
             return Err(LlmError::unsupported(
@@ -89,6 +99,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
                 &self.routes,
             ))
         });
+        let admission = crate::admission::new_limiter(self.max_concurrent_requests)?;
         Ok(ReliableLlmDriver {
             factory: Arc::new(self.factory),
             routes: self.routes,
@@ -96,6 +107,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
             event_sink: self.event_sink,
             suppress: self.suppress,
             cooldown,
+            admission,
         })
     }
 }
@@ -208,6 +220,7 @@ impl<F: Clone> ReliableLlmDriver<F> {
             event_sink: self.event_sink.clone(),
             suppress: self.suppress.clone(),
             cooldown: self.cooldown.clone(),
+            admission: self.admission.clone(),
         }
     }
 }

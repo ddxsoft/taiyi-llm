@@ -1,5 +1,6 @@
 //! Reliable runtime for the Taiyi shared LLM provider layer.
 
+mod admission;
 mod cooldown;
 mod deadline;
 
