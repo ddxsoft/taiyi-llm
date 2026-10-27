@@ -208,7 +208,8 @@ where
                 }
             }
         }));
-        crate::deadline::stream_with_deadline(inner, timeout_ms)
+        let admitted = crate::admission::stream_with_admission(inner, self.admission.clone());
+        crate::deadline::stream_with_deadline(admitted, timeout_ms)
     }
 }
 

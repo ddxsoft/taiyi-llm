@@ -38,10 +38,93 @@ pub(crate) fn try_admit(
         .transpose()
 }
 
+use crate::deadline::EventStream;
+use futures_util::Stream;
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+use taiyi_llm_core::LlmStreamEvent;
+type Event = Result<LlmStreamEvent, LlmError>;
+
+struct AdmissionStream {
+    inner: Option<EventStream>, // 字段 drop 顺序先释放内层，再释放 permit。
+    limiter: Arc<Semaphore>,
+    permit: Option<OwnedSemaphorePermit>,
+    started: bool,
+    done: bool,
+}
+impl AdmissionStream {
+    fn stop(&mut self, event: Option<Event>) -> Poll<Option<Event>> {
+        self.done = true;
+        self.inner.take();
+        self.permit.take();
+        Poll::Ready(event)
+    }
+}
+impl Stream for AdmissionStream {
+    type Item = Event;
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
+        let state = self.get_mut();
+        if state.done {
+            return Poll::Ready(None);
+        }
+        if !state.started {
+            state.started = true;
+            match try_admit(Some(&state.limiter)) {
+                Ok(permit) => state.permit = permit,
+                Err(error) => return state.stop(Some(Err(error))),
+            }
+        }
+        let result = state
+            .inner
+            .as_mut()
+            .expect("active inner")
+            .as_mut()
+            .poll_next(cx);
+        match result {
+            Poll::Ready(Some(Ok(event))) if matches!(event, LlmStreamEvent::MessageEnd { .. }) => {
+                state.stop(Some(Ok(event)))
+            }
+            Poll::Ready(Some(Err(error))) => state.stop(Some(Err(error))),
+            Poll::Ready(None) => state.stop(None),
+            other => other,
+        }
+    }
+}
+pub(crate) fn stream_with_admission(
+    inner: EventStream,
+    limiter: Option<Arc<Semaphore>>,
+) -> EventStream {
+    match limiter {
+        None => inner,
+        Some(limiter) => Box::pin(AdmissionStream {
+            inner: Some(inner),
+            limiter,
+            permit: None,
+            started: false,
+            done: false,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{LlmRoute, ReliableLlmDriverBuilder};
+
+    #[tokio::test]
+    async fn v046_empty_inner_stream_releases_on_eof() {
+        use futures_util::StreamExt;
+        let limiter = new_limiter(Some(1)).unwrap().unwrap();
+        let mut events = stream_with_admission(
+            Box::pin(futures_util::stream::empty()),
+            Some(limiter.clone()),
+        );
+        assert!(events.next().await.is_none());
+        assert_eq!(limiter.available_permits(), 1);
+        assert!(events.next().await.is_none());
+    }
 
     #[test]
     fn v046_limits_are_explicit_validated_and_last_setting_wins() {

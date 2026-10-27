@@ -336,3 +336,83 @@ async fn v046_factory_success_failure_and_drop_release_capacity() {
         rig.driver.complete(request()).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn v046_stream_is_lazy_and_shares_complete_capacity() {
+    let gate = Gate::default();
+    let rig = Rig::new(vec![Plan::wait(gate), Plan::ok(), Plan::ok()], Some(1));
+    let mut lazy = rig.driver.stream(request());
+    assert_eq!(rig.calls(), 0);
+    let mut held = Box::pin(rig.driver.complete(request()));
+    assert!(futures_util::poll!(held.as_mut()).is_pending());
+    assert_busy(lazy.next().await.unwrap().unwrap_err());
+    assert!(lazy.next().await.is_none());
+    drop(held);
+    assert!(lazy.next().await.is_none()); // 失败的流不会因空位而复活。
+    for visible in [false, true] {
+        let mut steps = vec![Step::Wait(Gate::default())];
+        if visible {
+            steps.insert(0, Step::Event(LlmStreamEvent::MessageStart));
+        }
+        let rig = Rig::new(vec![Plan::events(steps), Plan::ok()], Some(1));
+        let mut held_stream = rig.driver.stream(request());
+        if visible {
+            assert!(matches!(
+                held_stream.next().await,
+                Some(Ok(LlmStreamEvent::MessageStart))
+            ));
+        } else {
+            let mut next = Box::pin(held_stream.next());
+            assert!(futures_util::poll!(next.as_mut()).is_pending());
+            drop(next); // 只丢弃 next future，不会丢弃其借用的 stream。
+        }
+        assert_busy(rig.driver.complete(request()).await.unwrap_err());
+        assert_eq!(rig.calls(), 1);
+        drop(held_stream);
+        assert_eq!(rig.live(), 0);
+        rig.driver.complete(request()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn v046_stream_terminal_result_releases_without_another_poll() {
+    for terminal in 0..3 {
+        let steps = match terminal {
+            0 => vec![Step::Event(end()), Step::Wait(Gate::default())],
+            1 => vec![
+                Step::Event(LlmStreamEvent::MessageStart),
+                Step::Error(LlmFailureKind::AuthRejected),
+            ],
+            _ => vec![Step::Event(LlmStreamEvent::MessageStart)], // 随后 EOF。
+        };
+        let rig = Rig::new(vec![Plan::events(steps), Plan::ok()], Some(1));
+        let mut events = rig.driver.stream(request());
+        if terminal != 0 {
+            events.next().await.unwrap().unwrap();
+        }
+        match terminal {
+            0 => assert!(matches!(
+                events.next().await,
+                Some(Ok(LlmStreamEvent::MessageEnd { .. }))
+            )),
+            1 => assert!(matches!(
+                events.next().await,
+                Some(Err(LlmError::Provider {
+                    kind: LlmFailureKind::AuthRejected,
+                    ..
+                }))
+            )),
+            _ => assert!(matches!(
+                events.next().await,
+                Some(Err(LlmError::Provider {
+                    kind: LlmFailureKind::Transient,
+                    ..
+                }))
+            )),
+        }
+        assert_eq!(rig.live(), 0);
+        rig.driver.complete(request()).await.unwrap(); // 仍保留 events 对象，容量已归还。
+        assert!(events.next().await.is_none());
+        assert!(rig.sink.events().is_empty()); // 可见事件后没有 retry / fallback。
+    }
+}
