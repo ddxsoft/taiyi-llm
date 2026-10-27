@@ -36,7 +36,7 @@ cargo fmt --all -- --check
 
 ## 版本
 
-当前五个 workspace 包版本统一为 `0.4.3`，本分支为本地修复候选。正式发布后，宿主使用可核验的远端 Git tag 与 `Cargo.lock` 固定依赖。显式声明旧版本约束的消费者需一并调整版本约束。
+当前五个 workspace 包版本统一为 `0.4.3`，已发布 Git tag `v0.4.3`。AgentOS 与 zen-agent 已完成正式 Git tag 和 `Cargo.lock` 依赖升级，结果见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。显式声明旧版本约束的消费者需一并调整版本约束。
 
 ## 运行行为
 

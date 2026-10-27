@@ -2,12 +2,12 @@
 
 > 更新：2026-10-27
 >
-> 状态：v0.4.3 本地修复候选；历史接入步骤保留如下
+> 状态：v0.4.3 已发布，两个宿主已完成正式依赖升级；历史接入步骤保留如下
 > 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
 
 ## v0.4.3 接入注意事项
 
-- 当前本地候选版本为 0.4.3；正式宿主升级以可核验的远端 tag/commit 为准。本地验证见 [发布验证](v0.4.3-release-validation.md)。
+- v0.4.3 远端 tag 已核验，两个宿主的五包版本和 lockfile 均锁定至 `b2b11649b2fe7ca8d16f18122f647564ceadc4d1`。正式升级与 120 项相关测试结果见 [宿主升级验证](v0.4.3-host-upgrade-validation.md)，发布前本地候选证据见 [发布验证](v0.4.3-release-validation.md)。
 - 请求级错误仍可按配置 fallback，但不再抑制后续请求的原路由。
 - 仍有重试或凭证轮换机会时，`Retry-After` 不超过 `max_backoff_ms` 则按提示与本地退避的较大值等待；超过上限则本请求跳过该 route，无后继时返回原错误。
 - `max_backoff_ms` 默认仍为 100 ms。需要等待更久的宿主应显式调高现有值；同路由换凭证也遵守提示。
@@ -16,7 +16,7 @@
 - `timeout_override_ms` 仍只覆盖单次 HTTP 尝试。
 - v0.4.2 的 1 MiB 累计响应限制仍生效；长流应显式设置受管字节预算。
 - patch 的 Git source 必须与宿主依赖一致：`https://github.com/ddxsoft/taiyi-llm.git`。只有宿主依赖的版本条件接受 0.4.3 时才会选用该 patch；旧约束需要在验证副本中改用 path。
-- AgentOS 正式升级时须同步重试次数测试的样例迁移：用无等待提示的瞬时故障核验次数，保留原断言；带正数提示且等待上限为 0 的限流错误会直接 fallback。具体副本差异见发布验证。
+- AgentOS 已同步迁移重试次数测试：用无等待提示的瞬时故障核验次数，保留原断言；带正数提示且等待上限为 0 的限流错误会直接 fallback。迁移前失败与迁移后通过的正式 Git 模式证据见宿主升级验证。
 
 ## 1. 依赖策略（团队默认）
 
