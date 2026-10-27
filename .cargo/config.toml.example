@@ -1,7 +1,7 @@
 # 本机联调：复制为宿主仓库或用户目录下的 .cargo/config.toml（不要提交 Git）。
 # [patch] 的 git URL 必须与宿主 Cargo.toml 里 taiyi-llm-* 的 git 源完全一致。
 
-[patch."https://github.com/taiyi-soft/taiyi-llm.git"]
+[patch."https://github.com/ddxsoft/taiyi-llm.git"]
 taiyi-llm-core = { path = "../taiyi-llm/crates/taiyi-llm-core" }
 taiyi-llm-adapters = { path = "../taiyi-llm/crates/taiyi-llm-adapters" }
 taiyi-llm-reliable = { path = "../taiyi-llm/crates/taiyi-llm-reliable" }

@@ -1,7 +1,17 @@
 # Taiyi LLM Test Coverage Matrix
 
-> 更新：2026-10-25
-> 当前版本：v0.4.1；下方旧版本条目为历史证据。
+> 更新：2026-10-27
+> 当前版本：v0.4.3；下方旧版本条目为历史证据。
+
+## v0.4.3 回归覆盖
+
+| 能力 | 验证 | 结果 |
+| --- | --- | --- |
+| 请求错误与共享抑制分离 | reliable `runtime_hardening` 的请求错误和健康故障矩阵，覆盖 complete / stream / 工厂错误 | 请求错误不影响后续主路由；认证等故障保留 ManualOnly / TTL 语义 |
+| Retry-After、轮换与取消边界 | reliable `runtime_hardening` 暂停时钟、实际凭证日志及 `reliable_streaming` | 较大有效提示参与等待；超限不轮换、不共享抑制；预算耗尽、原错误返回、丢弃与 MessageStart / Usage 后不重放均有覆盖 |
+| 默认 sink 与显式注入 | 无状态默认类型源码审查及 `fallback_event_sink_smoke` | 默认无历史集合或后台任务；显式记录、脱敏、顺序和失败容忍保持兼容 |
+
+本轮工作区准入、实际通过数和宿主验证见 [v0.4.3 发布验证](../operations/v0.4.3-release-validation.md)。
 
 ## v0.4.1 回归覆盖
 
@@ -17,7 +27,7 @@
 | 成本排序与无效配置 | catalog `route_selection`、config `runtime_config_smoke` | 拒绝混合币种排序；显式顺序保留；拒绝零次尝试 |
 | 独立审查 | 设计对照、代码阅读、独立工厂探针 | 发现的 P2 工厂克隆回归已修复并补回归；无剩余重要问题 |
 
-当前全量、宿主快照测试与静态检查的具体次数、限制见 [v0.4.1 发布验证](../operations/v0.4.1-release-validation.md)。
+历史 v0.4.1 全量、宿主快照测试与静态检查的具体次数、限制见 [v0.4.1 发布验证](../operations/v0.4.1-release-validation.md)。
 
 ## 历史验证
 

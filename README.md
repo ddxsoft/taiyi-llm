@@ -28,15 +28,15 @@
 ## 开发与验证
 
 ```powershell
-cargo test --workspace -q
+cargo test --workspace --all-features --locked --offline --jobs 1
 cargo fmt --all -- --check
 ```
 
-当前修复说明见 [v0.4.1 发布说明](docs/architecture/v0.4.1/2026-10-25-v0.4.1-release-notes.md)，测试与宿主兼容证据见 [发布验证](docs/operations/v0.4.1-release-validation.md)。
+当前修复说明见 [v0.4.3 发布说明](docs/architecture/v0.4.3/2026-10-27-v0.4.3-release-notes.md)，测试与宿主兼容证据见 [发布验证](docs/operations/v0.4.3-release-validation.md)。离线验证需要事先备齐锁定依赖。
 
 ## 版本
 
-当前五个 workspace 包版本统一为 `0.4.1`，本分支为待发布修复版本。正式发布后，宿主使用对应 Git tag 与 `Cargo.lock` 固定依赖。显式声明 `version = "0.1"` 的消费者需一并调整版本约束。
+当前五个 workspace 包版本统一为 `0.4.3`，本分支为本地修复候选。正式发布后，宿主使用可核验的远端 Git tag 与 `Cargo.lock` 固定依赖。显式声明旧版本约束的消费者需一并调整版本约束。
 
 ## 运行行为
 
@@ -44,5 +44,9 @@ cargo fmt --all -- --check
 - `timeout_override_ms` 覆盖本次 HTTP 尝试的总超时；存在 `metadata.cancellation` 表示调用前取消。运行中的取消通过丢弃 future / stream 实现。
 - 凭证池的克隆共享轮询状态。工厂通过传入路由的 `credential_pool.next_ref()` 解析本次凭证；凭证失败后可在尝试预算内切换并重建适配器。
 - `ManualOnly` 线路抑制持续到 `clear()` 或重建运行时。`AfterTtlMs(t)` 在 `max(t, suppress_ttl_ms)` 后恢复。
+- 上下文超限、格式不匹配等请求级错误可按现有策略 fallback，但不写入共享路由抑制，后续请求仍可尝试原路由。
+- 结构化 `Retry-After` 不超过 `max_backoff_ms` 时，与本地退避取较大值等待；超过上限则只跳过本请求的该路由，无后继时保留原错误。同路由换凭证也遵守等待。默认上限仍为 100 ms；本版没有跨请求 cooldown。
+- 默认 fallback sink 不保存事件历史；需要记录时显式注入 `event_sink(...)`。`RecordingFallbackEventSink` 完整保存历史，适合测试和有限诊断，长期保留策略由宿主负责。
+- HTTP 默认累计响应预算仍为 1 MiB；长流须按宿主输出预算显式配置。`timeout_override_ms` 仍是单次尝试超时。
 - 成本排序要求已计价候选使用同一币种；关闭成本排序时保持调用者顺序。
 - 当前 HTTP 适配器支持文本和工具调用。图片请求会返回 `Unsupported`；Ollama 专用适配器、扩展 thinking 等能力留待后续版本。
