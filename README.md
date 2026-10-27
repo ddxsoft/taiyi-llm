@@ -32,11 +32,11 @@ cargo test --workspace --all-features --locked --offline --jobs 1
 cargo fmt --all -- --check
 ```
 
-当前候选说明见 [v0.4.4 发布说明](docs/architecture/v0.4.4/2026-10-27-v0.4.4-release-notes.md)，测试与宿主兼容证据见 [发布验证](docs/operations/v0.4.4-release-validation.md)。离线验证需要事先备齐锁定依赖。
+当前版本说明见 [v0.4.4 发布说明](docs/architecture/v0.4.4/2026-10-27-v0.4.4-release-notes.md)，测试与宿主兼容证据见 [发布验证](docs/operations/v0.4.4-release-validation.md)。离线验证需要事先备齐锁定依赖。
 
 ## 版本
 
-当前五个 workspace 包版本统一为 `0.4.4`，处于本地候选阶段，尚未发布 `v0.4.4` tag。已发布版本为 `v0.4.3`；AgentOS 与 zen-agent 的正式依赖仍为该版本，见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。升级 0.4.4 需要适配新增 metadata 字段和错误分支，见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
+当前五个 workspace 包版本统一为 `0.4.4`，已发布 Git tag `v0.4.4`。AgentOS 与 zen-agent 的正式依赖仍为 `v0.4.3`，见 [正式宿主升级验证](docs/operations/v0.4.3-host-upgrade-validation.md)。升级 0.4.4 需要适配新增 metadata 字段和错误分支，见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
 
 ## 运行行为
 

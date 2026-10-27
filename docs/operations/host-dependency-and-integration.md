@@ -1,11 +1,11 @@
-# 宿主依赖与接入指南（taiyi-llm v0.4.4 候选）
+# 宿主依赖与接入指南（taiyi-llm v0.4.4）
 
 > 更新：2026-10-27
 >
-> 状态：v0.4.4 为本地候选，尚未发布 tag；两个宿主的正式依赖为已发布的 v0.4.3
+> 状态：v0.4.4 Git tag 已发布；两个宿主的正式依赖仍为 v0.4.3
 > 适用：AgentOS（`agentos-llm-bridge`）、zen-agent（`zen-agent-llm-bridge`）
 
-## v0.4.4 候选接入注意事项
+## v0.4.4 接入注意事项
 
 `LlmRequestMetadata` 新增 `total_timeout_ms: Option<u64>`，`LlmError` 新增 `DeadlineExceeded { timeout_ms: u64 }`。这是 Rust 源码迁移：完整 metadata 字面量必须补字段，穷尽错误匹配必须补分支。旧请求 JSON 可继续读取，`None` 不改变旧 JSON 输出。
 
