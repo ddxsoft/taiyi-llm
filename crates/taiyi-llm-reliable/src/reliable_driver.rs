@@ -183,6 +183,7 @@ where
                         // Drop the HTTP stream before backoff or fallback.
                         state.upstream = None;
                         if state.phase != LlmStreamPhase::BeforeFirstVisibleEvent {
+                            state.run.record_credential_failure(&error);
                             state.done = true;
                             return Some((Err(error), state));
                         }

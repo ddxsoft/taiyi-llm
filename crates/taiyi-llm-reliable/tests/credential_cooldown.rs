@@ -296,3 +296,69 @@ async fn v045_all_cooled_returns_local_hint_without_fake_attempt() {
     assert_eq!(rig.issued().len(), 1);
     assert_eq!(rig.sink.events().len(), before);
 }
+
+#[tokio::test(start_paused = true)]
+async fn v045_stream_before_visible_event_shares_state_with_complete() {
+    let rig = Rig::new(
+        vec![rate(), Outcome::Pass, Outcome::Pass],
+        routes(pool(&["A", "B"])),
+        true,
+        policy(),
+    );
+    let items = rig.driver.stream(request()).collect::<Vec<_>>().await;
+    assert!(items.iter().all(Result::is_ok));
+    rig.driver.complete(request()).await.unwrap();
+    assert_eq!(rig.issued().len(), 3);
+    assert_eq!(
+        rig.issued()[2].1,
+        Some(CredentialRef::Env { name: "B".into() })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn v045_stream_after_visible_event_records_without_replay() {
+    for first in [
+        LlmStreamEvent::MessageStart,
+        LlmStreamEvent::TextDelta("x".into()),
+        LlmStreamEvent::Usage(LlmUsage {
+            input_tokens: Some(1),
+            output_tokens: Some(0),
+            total_tokens: Some(1),
+        }),
+        LlmStreamEvent::ToolCallArgumentsDelta {
+            id: "call-1".into(),
+            delta: "{".into(),
+        },
+    ] {
+        let rig = Rig::new(
+            vec![
+                Outcome::Partial {
+                    first: first.clone(),
+                    kind: LlmFailureKind::AuthRejected,
+                },
+                Outcome::Pass,
+            ],
+            routes(pool(&["A", "A", "B"])),
+            true,
+            policy(),
+        );
+        let mut output = rig.driver.stream(request());
+        assert_eq!(output.next().await.unwrap().unwrap(), first);
+        assert!(matches!(
+            output.next().await,
+            Some(Err(LlmError::Provider {
+                kind: LlmFailureKind::AuthRejected,
+                ..
+            }))
+        ));
+        assert!(output.next().await.is_none());
+        assert_eq!(rig.issued().len(), 1);
+        assert!(rig.sink.events().is_empty());
+        rig.driver.complete(request()).await.unwrap();
+        assert_eq!(
+            rig.issued()[1].1,
+            Some(CredentialRef::Env { name: "B".into() })
+        );
+        assert!(!rig.suppress.is_suppressed("p").await);
+    }
+}
