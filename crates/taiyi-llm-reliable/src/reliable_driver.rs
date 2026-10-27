@@ -229,6 +229,7 @@ struct Run<F> {
     selected: bool,
     credential: Option<CredentialRef>,
     last_error: Option<LlmError>,
+    cooldown_error: Option<LlmError>,
     fallback: bool,
     streaming: bool,
 }
@@ -242,6 +243,7 @@ impl<F: LlmDriverFactory> Run<F> {
             selected: false,
             credential: None,
             last_error: None,
+            cooldown_error: None,
             fallback: false,
             streaming: false,
         }
@@ -258,6 +260,82 @@ impl<F: LlmDriverFactory> Run<F> {
     fn selection_phase(&self) -> Option<&'static str> {
         self.phase().map(stream_phase_label)
     }
+    fn select_credential(
+        &self,
+        exclude: Option<&CredentialRef>,
+    ) -> Result<Option<CredentialRef>, Option<u64>> {
+        let Some(pool) = self.runtime.routes[self.index]
+            .credential_pool
+            .as_ref()
+            .filter(|pool| !pool.is_empty())
+        else {
+            return Ok(None);
+        };
+        if let Some(cooldown) = &self.runtime.cooldown {
+            return match cooldown.select(self.index, pool, exclude) {
+                crate::cooldown::CooldownSelection::Ready(reference) => Ok(Some(reference)),
+                crate::cooldown::CooldownSelection::Unavailable { retry_after_ms } => {
+                    Err(retry_after_ms)
+                }
+            };
+        }
+        match exclude {
+            None => Ok(pool.next_ref()),
+            Some(current) => pool.next_different(current).map(Some).ok_or(None),
+        }
+    }
+    fn record_credential_failure(&self, error: &LlmError) -> bool {
+        match (
+            &self.runtime.cooldown,
+            &self.runtime.routes[self.index].credential_pool,
+            &self.credential,
+        ) {
+            (Some(state), Some(pool), Some(reference)) => {
+                state.record_failure(self.index, pool, reference, error)
+            }
+            _ => false,
+        }
+    }
+    fn skip_cooling_route(&mut self, retry_after_ms: u64) {
+        let route = &self.runtime.routes[self.index];
+        if self.cooldown_error.is_none() {
+            self.cooldown_error = Some(LlmError::provider(
+                LlmFailureKind::RateLimited {
+                    retry_after_ms: Some(retry_after_ms),
+                },
+                Some(route.provider_id.clone()),
+                Some(route.model.clone()),
+                None,
+                Some("credential_cooldown_active".into()),
+                Some(retry_after_ms),
+            ));
+        }
+        self.index += 1;
+        self.selected = false;
+        self.credential = None;
+        self.fallback = true;
+    }
+    fn refresh_cooled_credential(&mut self) -> Option<u64> {
+        let must_refresh = match (
+            &self.runtime.cooldown,
+            &self.runtime.routes[self.index].credential_pool,
+            &self.credential,
+        ) {
+            (Some(state), Some(pool), Some(reference)) => {
+                state.is_cooling(self.index, pool, reference)
+            }
+            _ => false,
+        };
+        if must_refresh {
+            match self.select_credential(None) {
+                Ok(reference) => self.credential = reference,
+                Err(Some(ms)) => return Some(ms),
+                Err(None) => unreachable!("nonempty pool without exclusion has a cooldown hint"),
+            }
+        }
+        None
+    }
+
     async fn driver(&mut self) -> Result<Arc<dyn LlmDriver>, LlmError> {
         if self.req.metadata.cancellation.is_some() {
             return Err(LlmError::Cancelled {
@@ -273,12 +351,28 @@ impl<F: LlmDriverFactory> Run<F> {
                     self.index += 1;
                 }
                 let Some(route) = self.runtime.routes.get(self.index) else {
-                    return Err(self.last_error.take().unwrap_or_else(|| {
-                        LlmError::unsupported(
-                            "all reliable llm routes are suppressed or unavailable",
-                        )
-                    }));
+                    return Err(self
+                        .last_error
+                        .take()
+                        .or_else(|| self.cooldown_error.take())
+                        .unwrap_or_else(|| {
+                            LlmError::unsupported(
+                                "all reliable llm routes are suppressed or unavailable",
+                            )
+                        }));
                 };
+                if self.runtime.cooldown.is_some() {
+                    self.credential = match self.select_credential(None) {
+                        Ok(reference) => reference,
+                        Err(Some(ms)) => {
+                            self.skip_cooling_route(ms);
+                            continue;
+                        }
+                        Err(None) => {
+                            unreachable!("nonempty pool without exclusion has a cooldown hint")
+                        }
+                    };
+                }
                 if self.fallback {
                     let mut event = LlmFallbackEvent::new(
                         LlmFallbackEventKind::FallbackSelected,
@@ -293,12 +387,18 @@ impl<F: LlmDriverFactory> Run<F> {
                     }
                     let _ = self.runtime.event_sink.record(event).await;
                 }
-                self.credential = route
-                    .credential_pool
-                    .as_ref()
-                    .and_then(CredentialPool::next_ref);
+                if self.runtime.cooldown.is_none() {
+                    self.credential = route
+                        .credential_pool
+                        .as_ref()
+                        .and_then(CredentialPool::next_ref);
+                }
                 self.attempt = 1;
                 self.selected = true;
+            }
+            if let Some(ms) = self.refresh_cooled_credential() {
+                self.skip_cooling_route(ms);
+                continue;
             }
             let mut pinned = self.runtime.routes[self.index].clone();
             if let Some(credential) = &self.credential {
@@ -321,6 +421,7 @@ impl<F: LlmDriverFactory> Run<F> {
         ) {
             return Err(error);
         }
+        let credential_managed = self.record_credential_failure(&error);
         let route = &self.runtime.routes[self.index];
         let policy = &self.runtime.policy;
         let kind = failure_kind(&error);
@@ -342,12 +443,9 @@ impl<F: LlmDriverFactory> Run<F> {
         };
         let wait_exceeds_limit = retry_eligible && delay.is_none();
         let next = if rotation_possible && !wait_exceeds_limit {
-            self.credential.as_ref().and_then(|current| {
-                route
-                    .credential_pool
-                    .as_ref()
-                    .and_then(|pool| pool.next_different(current))
-            })
+            self.credential
+                .as_ref()
+                .and_then(|current| self.select_credential(Some(current)).ok().flatten())
         } else {
             None
         };
@@ -369,7 +467,7 @@ impl<F: LlmDriverFactory> Run<F> {
         let _ = self.runtime.event_sink.record(event).await;
         if retry_eligible
             && !wait_exceeds_limit
-            && (rotated || policy.should_retry_within_route(&kind))
+            && (rotated || (!credential_managed && policy.should_retry_within_route(&kind)))
         {
             if let Some(next) = next {
                 self.credential = Some(next);
@@ -385,7 +483,7 @@ impl<F: LlmDriverFactory> Run<F> {
         if !policy.should_fallback(&kind) {
             return Err(error);
         }
-        if !wait_exceeds_limit && should_suppress_route(&kind) {
+        if !credential_managed && !wait_exceeds_limit && should_suppress_route(&kind) {
             match policy.revert_policy {
                 FallbackRevertPolicy::ManualOnly => {
                     self.runtime.suppress.suppress_manual(&route.route_id).await
