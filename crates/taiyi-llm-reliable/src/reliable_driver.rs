@@ -86,15 +86,22 @@ impl<F> LlmDriver for ReliableLlmDriver<F>
 where
     F: LlmDriverFactory + Clone + Send + Sync + 'static,
 {
-    async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
-        let mut run = Run::new(self.clone_runtime(), req);
-        loop {
-            let driver = run.driver().await?;
-            match driver.complete(run.req.clone()).await {
-                Ok(response) => return Ok(response),
-                Err(error) => run.fail(error, None).await?,
-            }
+    async fn complete(&self, mut req: LlmRequest) -> Result<LlmResponse, LlmError> {
+        if req.metadata.cancellation.is_some() {
+            return Err(LlmError::cancelled("request cancelled"));
         }
+        let timeout_ms = req.metadata.total_timeout_ms.take();
+        crate::deadline::complete_with_deadline(timeout_ms, async {
+            let mut run = Run::new(self.clone_runtime(), req);
+            loop {
+                let driver = run.driver().await?;
+                match driver.complete(run.req.clone()).await {
+                    Ok(response) => return Ok(response),
+                    Err(error) => run.fail(error, None).await?,
+                }
+            }
+        })
+        .await
     }
 
     fn stream(
