@@ -10,10 +10,13 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::deadline::EventStream;
 
+/// Maximum permitted value for `ReliableLlmDriverBuilder::max_concurrent_requests`.
+pub const MAX_CONCURRENT_REQUESTS: usize = Semaphore::MAX_PERMITS;
+
 pub(crate) fn new_limiter(limit: Option<usize>) -> Result<Option<Arc<Semaphore>>, LlmError> {
     match limit {
         None => Ok(None),
-        Some(n) if (1..=Semaphore::MAX_PERMITS).contains(&n) => {
+        Some(n) if (1..=MAX_CONCURRENT_REQUESTS).contains(&n) => {
             Ok(Some(Arc::new(Semaphore::new(n))))
         }
         Some(_) => Err(LlmError::unsupported(

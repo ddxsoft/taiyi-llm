@@ -92,10 +92,44 @@ impl LlmFallbackEvent {
 
 fn diagnostic_code_from_excerpt(excerpt: Option<&str>) -> Option<String> {
     let excerpt = excerpt?;
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(excerpt) {
+        let structured = json
+            .pointer("/error/code")
+            .and_then(json_code_value)
+            .or_else(|| json.pointer("/error/type").and_then(json_code_value))
+            .or_else(|| json.get("code").and_then(json_code_value))
+            .or_else(|| {
+                json.get("type")
+                    .and_then(json_code_value)
+                    .filter(|value| !value.eq_ignore_ascii_case("error"))
+            });
+        if let Some(code) = structured {
+            return Some(code.chars().take(64).collect());
+        }
+    }
     let candidate = excerpt
         .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
         .find(|part| !part.is_empty())?;
     Some(candidate.chars().take(64).collect())
+}
+
+fn json_code_value(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty()
+                && trimmed
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))
+            {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 #[async_trait::async_trait]

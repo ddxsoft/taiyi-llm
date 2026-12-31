@@ -11,6 +11,7 @@ pub mod reliable_driver;
 pub mod route;
 pub mod suppress;
 
+pub use admission::MAX_CONCURRENT_REQUESTS;
 pub use cooldown::CredentialCooldownPolicy;
 pub use credential::{
     CredentialPool, CredentialRef, CredentialStore, EnvCredentialStore, ProviderCredential,
@@ -18,7 +19,7 @@ pub use credential::{
 pub use events::{
     LlmFallbackEvent, LlmFallbackEventKind, LlmFallbackEventSink, RecordingFallbackEventSink,
 };
-pub use policy::{FallbackRevertPolicy, LlmFallbackPolicy};
+pub use policy::{BackoffStrategy, FallbackRevertPolicy, LlmFallbackPolicy};
 pub use reliable_driver::{ReliableLlmDriver, ReliableLlmDriverBuilder};
 pub use route::{LlmDriverFactory, LlmRoute};
 pub use suppress::ProfileSuppressRegistry;

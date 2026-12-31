@@ -2,6 +2,30 @@
 
 All notable changes to `taiyi-llm` are documented in this file.
 
+## [0.4.8] - 2026-12-31
+
+### Added
+- **Shared HTTP client & stream idle timeout (`taiyi-llm-adapters`)**:
+  - Added `SharedHttpClient` and `HttpClientConfig` with `with_http_client(...)` on both `OpenAiCompatibleDriver` and `AnthropicDriver` for connection-pool and TLS session reuse across routes and credential rotations.
+  - Added opt-in per-chunk SSE idle timeout via `with_stream_idle_timeout_ms(u64)`, separating header establishment timeout from chunk-to-chunk stall detection.
+  - Extracted shared `http_common` transport helpers across both HTTP adapters.
+- **Mainstream protocol parity & multimodal image input (`taiyi-llm-adapters`)**:
+  - Added `with_stream_include_usage(bool)` on `OpenAiCompatibleDriver` (default `true`) and omitted `"tool_calls"` on empty `Assistant` tool-call lists for strict OpenAI-compatible endpoints.
+  - Added OpenAI-compatible reasoning output parsing (`reasoning_content` / `reasoning` → `LlmContentBlock::Thinking` & `LlmStreamEvent::ThinkingDelta`).
+  - Added default support for `LlmContentBlock::Image` (`Bytes` base64 and `http(s)` `Url`) in `User` messages (and Anthropic `Tool` results), guarded by `ImageInputPolicy` (MIME allowlist, URL scheme checks, single/total byte caps). `system` / `Assistant` images, invalid MIME types, `file://` URLs, and oversized payloads return `LlmError::Unsupported`.
+- **Reliability upgrades (`taiyi-llm-reliable`)**:
+  - Added opt-in `BackoffStrategy::ExponentialWithJitter { base_ms, max_ms, jitter_ratio_bps }` via `ReliableLlmDriverBuilder::backoff_strategy(...)` (default remains `BackoffStrategy::Linear`).
+  - Upgraded `ProfileSuppressRegistry` to `std::sync::Mutex` and added opt-in single-probe `HalfOpen` recovery via `ReliableLlmDriverBuilder::half_open_probe(true)` with RAII drop safety.
+  - Upgraded `LlmFallbackEvent::diagnostic_code` to extract structured JSON error codes (`error.code` / `error.type` / `code` / `type`) instead of degenerating to `"error"`.
+  - Avoided unnecessary `LlmRequest` cloning on single-route single-attempt paths.
+- **Configuration parity & YAML decoupling (`taiyi-llm-config`)**:
+  - Added optional `#[serde(default)]` runtime fields to `LlmFallbackPolicyConfig` (`total_timeout_ms`, `max_concurrent_requests`, `credential_cooldown`, `backoff`, `half_open_probe`) and `LlmProviderRequestDefaults` (`connect_timeout_ms`, `stream_idle_timeout_ms`, `include_stream_usage`) with validation (including `MAX_CONCURRENT_REQUESTS` upper bound) and non-consuming `&self` helpers (`to_policy`, `to_backoff_strategy`, `to_credential_cooldown_policy`).
+  - Added `parse_runtime_config_yaml_checked` returning `RuntimeConfigError` and deprecated `parse_runtime_config_yaml` ahead of removing `serde_yaml` in `v0.5.0`.
+
+### Migration Notes
+- **Rust source compatibility (`taiyi-llm-config`)**: Downstream Rust callers constructing `LlmFallbackPolicyConfig` or `LlmProviderRequestDefaults` with struct literals should add `..Default::default()`, and exhaustive `match` arms on `RuntimeConfigError` should handle `InvalidFallbackPolicy` and `ParseError`. Serialized JSON/YAML configs remain 100% backward compatible.
+- **Image input**: Valid `User` (and Anthropic `Tool`) `LlmContentBlock::Image` requests are now encoded and sent by default instead of returning `Unsupported`.
+
 ## [0.4.7] - 2026-12-31
 
 ### Fixed

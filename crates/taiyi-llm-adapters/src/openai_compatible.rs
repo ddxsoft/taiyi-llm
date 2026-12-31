@@ -1,8 +1,14 @@
-use std::{pin::Pin, time::Duration};
+use std::pin::Pin;
 
 use futures_core::Stream;
 use futures_util::{stream, StreamExt};
 use taiyi_llm_core::{LlmError, LlmStreamEvent};
+
+use crate::{
+    http_common::{self, HttpEndpoint},
+    media::{self, ImageInputPolicy},
+    HttpTransportPolicy, SharedHttpClient,
+};
 
 #[derive(Clone)]
 pub struct OpenAiCompatibleDriverConfig {
@@ -18,7 +24,10 @@ pub struct OpenAiCompatibleDriverConfig {
 pub struct OpenAiCompatibleDriver {
     config: OpenAiCompatibleDriverConfig,
     client: reqwest::Client,
-    transport_policy: crate::HttpTransportPolicy,
+    transport_policy: HttpTransportPolicy,
+    image_policy: ImageInputPolicy,
+    stream_idle_timeout_ms: Option<u64>,
+    include_stream_usage: bool,
     provider_options: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -43,132 +52,60 @@ impl std::fmt::Debug for OpenAiCompatibleDriver {
 
 impl OpenAiCompatibleDriver {
     pub fn new(config: OpenAiCompatibleDriverConfig) -> Self {
-        Self::new_with_transport_policy(config, crate::HttpTransportPolicy::default())
+        Self::new_with_transport_policy(config, HttpTransportPolicy::default())
     }
 
     pub fn new_with_transport_policy(
         config: OpenAiCompatibleDriverConfig,
-        transport_policy: crate::HttpTransportPolicy,
+        transport_policy: HttpTransportPolicy,
     ) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(config.timeout_ms))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .expect("reqwest client configuration should be valid");
+        Self::with_http_client(config, SharedHttpClient::default_client(), transport_policy)
+    }
 
+    /// Constructs a driver reusing a shared connection pool across calls and credential rotations.
+    pub fn with_http_client(
+        config: OpenAiCompatibleDriverConfig,
+        shared_client: SharedHttpClient,
+        transport_policy: HttpTransportPolicy,
+    ) -> Self {
         Self {
             config,
-            client,
+            client: shared_client.client().clone(),
             transport_policy,
+            image_policy: ImageInputPolicy::default(),
+            stream_idle_timeout_ms: None,
+            include_stream_usage: true,
             provider_options: Default::default(),
         }
     }
-}
 
-#[async_trait::async_trait]
-impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
-    async fn complete(
-        &self,
-        req: taiyi_llm_core::LlmRequest,
-    ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
-        crate::sse::validate_request(&req)?;
-        let timeout = req
-            .metadata
-            .timeout_override_ms
-            .unwrap_or(self.config.timeout_ms);
-        let url = format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        );
-        let body = self.request_body(req);
-        let mut request = self.client.post(url).json(&body);
-
-        if let Some(api_key) = &self.config.api_key {
-            request = request.bearer_auth(api_key);
-        }
-
-        let response = request
-            .timeout(Duration::from_millis(timeout))
-            .send()
-            .await
-            .map_err(|err| taiyi_llm_core::LlmError::Provider {
-                kind: taiyi_llm_core::LlmFailureKind::Transient,
-                provider_id: Some(self.config.provider_id.clone()),
-                model: Some(self.config.model.clone()),
-                status: None,
-                body_excerpt: None,
-                retry_after_ms: None,
-                source: Some(Box::new(err.without_url())),
-            })?;
-        let status = response.status();
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        let response_text = crate::transport::read_text(
-            response,
-            self.transport_policy,
-            &self.config.provider_id,
-            &self.config.model,
-        )
-        .await?;
-
-        if !status.is_success() {
-            let kind = crate::error_classification::classify_provider_error(
-                status.as_u16(),
-                retry_after.as_deref(),
-                &response_text,
-            );
-            return Err(taiyi_llm_core::LlmError::provider(
-                kind.clone(),
-                Some(self.config.provider_id.clone()),
-                Some(self.config.model.clone()),
-                Some(status.as_u16()),
-                Some(crate::error_classification::bounded_body_excerpt(
-                    &response_text,
-                    self.config.response_excerpt_chars,
-                )),
-                retry_after_ms(&kind),
+    /// Sets a per-chunk idle timeout for SSE streaming responses.
+    ///
+    /// When enabled, `timeout_ms` / `timeout_override_ms` bounds only response header
+    /// establishment while `timeout_ms` passed here bounds each inter-chunk wait.
+    pub fn with_stream_idle_timeout_ms(mut self, timeout_ms: u64) -> Result<Self, LlmError> {
+        if timeout_ms == 0 {
+            return Err(LlmError::unsupported(
+                "stream_idle_timeout_ms must be greater than zero",
             ));
         }
-
-        let body: OpenAiChatResponse = serde_json::from_str(&response_text).map_err(|err| {
-            taiyi_llm_core::LlmError::Provider {
-                kind: taiyi_llm_core::LlmFailureKind::NonRetryable,
-                provider_id: Some(self.config.provider_id.clone()),
-                model: Some(self.config.model.clone()),
-                status: Some(status.as_u16()),
-                body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
-                    &response_text,
-                    self.config.response_excerpt_chars,
-                )),
-                retry_after_ms: None,
-                source: Some(crate::sse::safe_json_error(err)),
-            }
-        })?;
-
-        body.into_llm_response(
-            self.config.provider_id.clone(),
-            self.config.model.clone(),
-            crate::error_classification::bounded_body_excerpt(
-                &response_text,
-                self.config.response_excerpt_chars,
-            ),
-        )
+        self.stream_idle_timeout_ms = Some(timeout_ms);
+        Ok(self)
     }
 
-    fn stream(
-        &self,
-        req: taiyi_llm_core::LlmRequest,
-    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
-        let driver = self.clone();
-        Box::pin(stream::once(async move { driver.open_stream(req).await }).flatten())
+    /// Controls whether streaming requests send `stream_options: { include_usage: true }`.
+    /// Defaults to `true`. Disable for compatible endpoints that reject `stream_options`.
+    pub fn with_stream_include_usage(mut self, enabled: bool) -> Self {
+        self.include_stream_usage = enabled;
+        self
     }
-}
 
-impl OpenAiCompatibleDriver {
+    /// Overrides raw image payload byte limits for multimodal requests.
+    pub fn with_image_input_policy(mut self, policy: ImageInputPolicy) -> Self {
+        self.image_policy = policy;
+        self
+    }
+
     /// Optional provider extensions, validated separately from standard request fields.
     /// Supported keys are `thinking` (enabled/disabled) and `reasoning_effort`.
     /// Model, token budgets, messages and stream mode cannot be overridden.
@@ -200,12 +137,86 @@ impl OpenAiCompatibleDriver {
         self.provider_options = options;
         Ok(self)
     }
+}
 
-    fn request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+#[async_trait::async_trait]
+impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
+    async fn complete(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
+        crate::sse::validate_request(&req)?;
+        let timeout_ms = req
+            .metadata
+            .timeout_override_ms
+            .unwrap_or(self.config.timeout_ms);
+        let url = format!(
+            "{}/chat/completions",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let body = self.request_body(req)?;
+        let mut request = self.client.post(url).json(&body);
+
+        if let Some(api_key) = &self.config.api_key {
+            request = request.bearer_auth(api_key);
+        }
+
+        let (status, response_text) = http_common::send_complete(
+            request,
+            HttpEndpoint {
+                provider_id: &self.config.provider_id,
+                model: &self.config.model,
+                response_excerpt_chars: self.config.response_excerpt_chars,
+                transport_policy: self.transport_policy,
+                timeout_ms,
+                stream_idle_timeout_ms: None,
+            },
+        )
+        .await?;
+
+        let body: OpenAiChatResponse = serde_json::from_str(&response_text).map_err(|err| {
+            taiyi_llm_core::LlmError::Provider {
+                kind: taiyi_llm_core::LlmFailureKind::NonRetryable,
+                provider_id: Some(self.config.provider_id.clone()),
+                model: Some(self.config.model.clone()),
+                status: Some(status),
+                body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
+                    &response_text,
+                    self.config.response_excerpt_chars,
+                )),
+                retry_after_ms: None,
+                source: Some(crate::sse::safe_json_error(err)),
+            }
+        })?;
+
+        body.into_llm_response(
+            self.config.provider_id.clone(),
+            self.config.model.clone(),
+            crate::error_classification::bounded_body_excerpt(
+                &response_text,
+                self.config.response_excerpt_chars,
+            ),
+        )
+    }
+
+    fn stream(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
+        let driver = self.clone();
+        Box::pin(stream::once(async move { driver.open_stream(req).await }).flatten())
+    }
+}
+
+impl OpenAiCompatibleDriver {
+    fn request_body(&self, req: taiyi_llm_core::LlmRequest) -> Result<serde_json::Value, LlmError> {
         self.request_body_with_stream(req, false)
     }
 
-    fn streaming_request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+    fn streaming_request_body(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Result<serde_json::Value, LlmError> {
         self.request_body_with_stream(req, true)
     }
 
@@ -213,44 +224,93 @@ impl OpenAiCompatibleDriver {
         &self,
         req: taiyi_llm_core::LlmRequest,
         stream: bool,
-    ) -> serde_json::Value {
+    ) -> Result<serde_json::Value, LlmError> {
         let mut messages = Vec::new();
+        let mut total_image_bytes = 0usize;
 
         if let Some(system) = req.system {
+            media::validate_no_images(&system, "system prompt")?;
             messages.push(serde_json::json!({
                 "role": "system",
-                "content": text_from_blocks(&system),
+                "content": http_common::text_from_blocks(&system),
             }));
         }
 
         for message in req.messages {
             messages.push(match message {
-                taiyi_llm_core::LlmMessage::User { content } => serde_json::json!({
-                    "role": "user",
-                    "content": text_from_blocks(&content),
-                }),
+                taiyi_llm_core::LlmMessage::User { content } => {
+                    if media::has_images(&content) {
+                        let mut parts = Vec::with_capacity(content.len());
+                        for block in &content {
+                            match block {
+                                taiyi_llm_core::LlmContentBlock::Text(text)
+                                | taiyi_llm_core::LlmContentBlock::Thinking(text) => {
+                                    parts.push(serde_json::json!({
+                                        "type": "text",
+                                        "text": text,
+                                    }));
+                                }
+                                taiyi_llm_core::LlmContentBlock::Image { media_type, source } => {
+                                    parts.push(media::encode_openai_image(
+                                        media_type,
+                                        source,
+                                        self.image_policy,
+                                        &mut total_image_bytes,
+                                    )?);
+                                }
+                            }
+                        }
+                        serde_json::json!({
+                            "role": "user",
+                            "content": parts,
+                        })
+                    } else {
+                        serde_json::json!({
+                            "role": "user",
+                            "content": http_common::text_from_blocks(&content),
+                        })
+                    }
+                }
                 taiyi_llm_core::LlmMessage::Assistant {
                     content,
                     tool_calls,
                 } => {
+                    if let Some(blocks) = content.as_deref() {
+                        media::validate_no_images(blocks, "assistant message")?;
+                    }
                     let content = content
                         .as_ref()
-                        .map(|content| serde_json::Value::String(text_from_blocks(content)))
+                        .map(|content| {
+                            serde_json::Value::String(http_common::text_from_blocks(content))
+                        })
                         .unwrap_or(serde_json::Value::Null);
-                    serde_json::json!({
+                    let mut msg = serde_json::json!({
                         "role": "assistant",
                         "content": content,
-                        "tool_calls": tool_calls.into_iter().map(openai_tool_call).collect::<Vec<_>>(),
-                    })
+                    });
+                    if !tool_calls.is_empty() {
+                        msg.as_object_mut()
+                            .expect("assistant message is an object")
+                            .insert(
+                                "tool_calls".to_string(),
+                                serde_json::Value::Array(
+                                    tool_calls.into_iter().map(openai_tool_call).collect(),
+                                ),
+                            );
+                    }
+                    msg
                 }
                 taiyi_llm_core::LlmMessage::Tool {
                     tool_call_id,
                     content,
-                } => serde_json::json!({
-                    "role": "tool",
-                    "tool_call_id": tool_call_id,
-                    "content": text_from_blocks(&content),
-                }),
+                } => {
+                    media::validate_no_images(&content, "openai tool message")?;
+                    serde_json::json!({
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": http_common::text_from_blocks(&content),
+                    })
+                }
             });
         }
 
@@ -283,14 +343,16 @@ impl OpenAiCompatibleDriver {
         }
         if stream {
             object.insert("stream".to_string(), serde_json::json!(true));
-            object.insert(
-                "stream_options".to_string(),
-                serde_json::json!({ "include_usage": true }),
-            );
+            if self.include_stream_usage {
+                object.insert(
+                    "stream_options".to_string(),
+                    serde_json::json!({ "include_usage": true }),
+                );
+            }
         }
 
         object.extend(self.provider_options.clone());
-        body
+        Ok(body)
     }
 
     async fn open_stream(
@@ -300,7 +362,7 @@ impl OpenAiCompatibleDriver {
         if let Err(err) = crate::sse::validate_request(&req) {
             return Box::pin(stream::once(async move { Err(err) }));
         }
-        let timeout = req
+        let timeout_ms = req
             .metadata
             .timeout_override_ms
             .unwrap_or(self.config.timeout_ms);
@@ -308,85 +370,29 @@ impl OpenAiCompatibleDriver {
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
         );
-        let body = self.streaming_request_body(req);
+        let body = match self.streaming_request_body(req) {
+            Ok(body) => body,
+            Err(err) => return Box::pin(stream::once(async move { Err(err) })),
+        };
         let mut request = self.client.post(url).json(&body);
 
         if let Some(api_key) = &self.config.api_key {
             request = request.bearer_auth(api_key);
         }
 
-        match request.timeout(Duration::from_millis(timeout)).send().await {
-            Ok(response) => self.stream_from_response(response).await,
-            Err(err) => Box::pin(stream::once(async move {
-                Err(taiyi_llm_core::LlmError::Provider {
-                    kind: taiyi_llm_core::LlmFailureKind::Transient,
-                    provider_id: Some(self.config.provider_id),
-                    model: Some(self.config.model),
-                    status: None,
-                    body_excerpt: None,
-                    retry_after_ms: None,
-                    source: Some(Box::new(err.without_url())),
-                })
-            })),
-        }
-    }
-
-    async fn stream_from_response(
-        self,
-        response: reqwest::Response,
-    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
-        let status = response.status();
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        if status.is_success() {
-            let cx = crate::sse::Context {
-                provider: self.config.provider_id,
-                model: self.config.model,
-                excerpt: self.config.response_excerpt_chars,
-            };
-            return crate::sse::response_stream(
-                response,
-                OpenAiParser::default(),
-                cx,
-                self.transport_policy.max_response_bytes,
-            );
-        }
-        let response_text = match crate::transport::read_text(
-            response,
-            self.transport_policy,
-            &self.config.provider_id,
-            &self.config.model,
+        http_common::open_sse_stream(
+            request,
+            HttpEndpoint {
+                provider_id: &self.config.provider_id,
+                model: &self.config.model,
+                response_excerpt_chars: self.config.response_excerpt_chars,
+                transport_policy: self.transport_policy,
+                timeout_ms,
+                stream_idle_timeout_ms: self.stream_idle_timeout_ms,
+            },
+            OpenAiParser::default(),
         )
         .await
-        {
-            Ok(text) => text,
-            Err(err) => return Box::pin(stream::once(async move { Err(err) })),
-        };
-
-        if !status.is_success() {
-            let kind = crate::error_classification::classify_provider_error(
-                status.as_u16(),
-                retry_after.as_deref(),
-                &response_text,
-            );
-            let err = taiyi_llm_core::LlmError::provider(
-                kind.clone(),
-                Some(self.config.provider_id),
-                Some(self.config.model),
-                Some(status.as_u16()),
-                Some(crate::error_classification::bounded_body_excerpt(
-                    &response_text,
-                    self.config.response_excerpt_chars,
-                )),
-                retry_after_ms(&kind),
-            );
-            return Box::pin(stream::once(async move { Err(err) }));
-        }
-
-        unreachable!("successful responses return the incremental stream above")
     }
 }
 
@@ -405,6 +411,10 @@ struct OpenAiChoice {
 #[derive(Debug, serde::Deserialize)]
 struct OpenAiAssistantMessage {
     content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Vec<OpenAiResponseToolCall>,
 }
@@ -446,6 +456,10 @@ struct OpenAiStreamChoice {
 struct OpenAiStreamDelta {
     content: Option<String>,
     #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
     tool_calls: Vec<OpenAiStreamToolCallDelta>,
 }
 
@@ -476,13 +490,32 @@ impl OpenAiChatResponse {
         body_excerpt: String,
     ) -> Result<taiyi_llm_core::LlmResponse, LlmError> {
         let choice = self.choices.into_iter().next();
-        let content = choice
-            .as_ref()
-            .and_then(|choice| choice.message.content.clone())
-            .filter(|content| !content.is_empty())
-            .map(taiyi_llm_core::LlmContentBlock::Text)
-            .into_iter()
-            .collect();
+        let mut content = Vec::new();
+        if let Some(choice) = choice.as_ref() {
+            let thinking = choice
+                .message
+                .reasoning_content
+                .as_ref()
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    choice
+                        .message
+                        .reasoning
+                        .as_ref()
+                        .filter(|text| !text.is_empty())
+                });
+            if let Some(thinking) = thinking {
+                content.push(taiyi_llm_core::LlmContentBlock::Thinking(thinking.clone()));
+            }
+            if let Some(text) = choice
+                .message
+                .content
+                .as_ref()
+                .filter(|text| !text.is_empty())
+            {
+                content.push(taiyi_llm_core::LlmContentBlock::Text(text.clone()));
+            }
+        }
         let tool_calls = choice
             .as_ref()
             .map(|choice| {
@@ -541,18 +574,6 @@ fn openai_response_tool_call(
         name: tool_call.function.name.clone(),
         arguments_json,
     })
-}
-
-fn text_from_blocks(blocks: &[taiyi_llm_core::LlmContentBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|block| match block {
-            taiyi_llm_core::LlmContentBlock::Text(text)
-            | taiyi_llm_core::LlmContentBlock::Thinking(text) => Some(text.as_str()),
-            taiyi_llm_core::LlmContentBlock::Image { .. } => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn openai_tool_call(tool_call: taiyi_llm_core::LlmToolCall) -> serde_json::Value {
@@ -633,6 +654,14 @@ impl crate::sse::Parser for OpenAiParser {
         }
 
         for choice in chunk.choices {
+            let thinking = choice
+                .delta
+                .reasoning_content
+                .filter(|content| !content.is_empty())
+                .or_else(|| choice.delta.reasoning.filter(|content| !content.is_empty()));
+            if let Some(thinking) = thinking {
+                events.push(Ok(LlmStreamEvent::ThinkingDelta(thinking)));
+            }
             if let Some(content) = choice.delta.content.filter(|content| !content.is_empty()) {
                 events.push(Ok(LlmStreamEvent::TextDelta(content)));
             }
@@ -682,12 +711,5 @@ impl crate::sse::Parser for OpenAiParser {
             taiyi_llm_core::LlmFailureKind::Transient,
             "openai-compatible stream ended before completion marker",
         )
-    }
-}
-
-fn retry_after_ms(kind: &taiyi_llm_core::LlmFailureKind) -> Option<u64> {
-    match kind {
-        taiyi_llm_core::LlmFailureKind::RateLimited { retry_after_ms } => *retry_after_ms,
-        _ => None,
     }
 }

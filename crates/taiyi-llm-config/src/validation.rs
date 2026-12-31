@@ -53,6 +53,13 @@ pub enum RuntimeConfigError {
         field: &'static str,
         capability: &'static str,
     },
+    #[error("profile {profile_id} has invalid fallback policy field {field}")]
+    InvalidFallbackPolicy {
+        profile_id: String,
+        field: &'static str,
+    },
+    #[error("failed to parse runtime config: {message}")]
+    ParseError { message: String },
 }
 
 pub fn validate_runtime_config(config: &LlmRuntimeConfig) -> Result<(), RuntimeConfigError> {
@@ -91,6 +98,28 @@ fn validate_providers(
             return Err(RuntimeConfigError::InvalidProviderDefault {
                 provider_id: provider.id.clone(),
                 field: "stream_timeout_ms",
+            });
+        }
+
+        if provider.defaults.connect_timeout_ms == Some(0) {
+            return Err(RuntimeConfigError::InvalidProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "connect_timeout_ms",
+            });
+        }
+
+        if provider.defaults.stream_idle_timeout_ms == Some(0) {
+            return Err(RuntimeConfigError::InvalidProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "stream_idle_timeout_ms",
+            });
+        }
+
+        if provider.defaults.stream_idle_timeout_ms.is_some() && !provider.capabilities.streaming {
+            return Err(RuntimeConfigError::UnsupportedProviderDefault {
+                provider_id: provider.id.clone(),
+                field: "stream_idle_timeout_ms",
+                capability: "streaming",
             });
         }
 
@@ -175,6 +204,8 @@ fn validate_profiles(
             });
         }
 
+        validate_fallback_policy(&profile.id, &profile.fallback_policy)?;
+
         let mut route_ids = BTreeSet::new();
         for route in &profile.routes {
             if !route_ids.insert(route.route_id.as_str()) {
@@ -220,6 +251,65 @@ fn validate_profiles(
 
     validate_fallback_profile_graph(config)?;
 
+    Ok(())
+}
+
+fn validate_fallback_policy(
+    profile_id: &str,
+    policy: &crate::LlmFallbackPolicyConfig,
+) -> Result<(), RuntimeConfigError> {
+    let valid_u32_ms = 1..=u64::from(u32::MAX);
+    if let Some(total_timeout_ms) = policy.total_timeout_ms {
+        if !valid_u32_ms.contains(&total_timeout_ms) {
+            return Err(RuntimeConfigError::InvalidFallbackPolicy {
+                profile_id: profile_id.to_string(),
+                field: "total_timeout_ms",
+            });
+        }
+    }
+    if let Some(limit) = policy.max_concurrent_requests {
+        if !(1..=taiyi_llm_reliable::MAX_CONCURRENT_REQUESTS).contains(&limit) {
+            return Err(RuntimeConfigError::InvalidFallbackPolicy {
+                profile_id: profile_id.to_string(),
+                field: "max_concurrent_requests",
+            });
+        }
+    }
+    if let Some(cooldown) = &policy.credential_cooldown {
+        if let Some(ms) = cooldown.rate_limit_cooldown_ms {
+            if !valid_u32_ms.contains(&ms) {
+                return Err(RuntimeConfigError::InvalidFallbackPolicy {
+                    profile_id: profile_id.to_string(),
+                    field: "credential_cooldown.rate_limit_cooldown_ms",
+                });
+            }
+        }
+        if let Some(ms) = cooldown.auth_rejected_cooldown_ms {
+            if !valid_u32_ms.contains(&ms) {
+                return Err(RuntimeConfigError::InvalidFallbackPolicy {
+                    profile_id: profile_id.to_string(),
+                    field: "credential_cooldown.auth_rejected_cooldown_ms",
+                });
+            }
+        }
+    }
+    if let Some(crate::LlmBackoffConfig::ExponentialWithJitter {
+        base_ms,
+        max_ms,
+        jitter_ratio_bps,
+    }) = &policy.backoff
+    {
+        if !valid_u32_ms.contains(base_ms)
+            || !valid_u32_ms.contains(max_ms)
+            || *max_ms < *base_ms
+            || *jitter_ratio_bps > 10_000
+        {
+            return Err(RuntimeConfigError::InvalidFallbackPolicy {
+                profile_id: profile_id.to_string(),
+                field: "backoff",
+            });
+        }
+    }
     Ok(())
 }
 

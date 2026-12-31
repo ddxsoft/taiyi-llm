@@ -165,3 +165,46 @@ async fn failing_event_sink_does_not_prevent_fallback_success() {
         vec![LlmContentBlock::Text("fallback-ok".to_string())]
     );
 }
+
+#[test]
+fn diagnostic_code_extracts_structured_json_error_codes_instead_of_generic_error() {
+    let route = LlmRoute::new("primary", "openai", "gpt-4o");
+
+    let openai_event = LlmFallbackEvent::new(
+        taiyi_llm_reliable::LlmFallbackEventKind::RouteFailed,
+        Some("req-1".into()),
+        &route,
+        Some(LlmFailureKind::RateLimited {
+            retry_after_ms: Some(1_000),
+        }),
+        Some(1),
+        false,
+    )
+    .with_provider_metadata(
+        Some(429),
+        Some(1_000),
+        Some(r#"{"error":{"message":"slow down","type":"requests","code":"rate_limit_exceeded"}}"#),
+    );
+    assert_eq!(
+        openai_event.diagnostic_code.as_deref(),
+        Some("rate_limit_exceeded")
+    );
+
+    let anthropic_event = LlmFallbackEvent::new(
+        taiyi_llm_reliable::LlmFallbackEventKind::RouteFailed,
+        Some("req-2".into()),
+        &route,
+        Some(LlmFailureKind::ProviderOverloaded),
+        Some(1),
+        false,
+    )
+    .with_provider_metadata(
+        Some(529),
+        None,
+        Some(r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#),
+    );
+    assert_eq!(
+        anthropic_event.diagnostic_code.as_deref(),
+        Some("overloaded_error")
+    );
+}

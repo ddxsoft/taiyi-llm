@@ -1,4 +1,6 @@
 //! Shared HTTP boundaries. Limits apply to bytes actually read, including errors.
+use std::{fmt, time::Duration};
+
 use taiyi_llm_core::{LlmError, LlmFailureKind};
 
 /// HTTP adapters never follow redirects or perform transport-level retries.
@@ -14,6 +16,85 @@ impl Default for HttpTransportPolicy {
         Self {
             max_response_bytes: 1_048_576,
         }
+    }
+}
+
+/// Connection-pool and connect-timeout configuration for [`SharedHttpClient`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpClientConfig {
+    /// TCP + TLS handshake timeout. `None` disables the connect timeout.
+    pub connect_timeout_ms: Option<u64>,
+    /// Idle keep-alive connection lifetime in the pool.
+    pub pool_idle_timeout_ms: Option<u64>,
+    /// Maximum idle connections retained per host.
+    pub pool_max_idle_per_host: Option<usize>,
+}
+
+impl Default for HttpClientConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout_ms: Some(10_000),
+            pool_idle_timeout_ms: Some(90_000),
+            pool_max_idle_per_host: None,
+        }
+    }
+}
+
+/// Reusable HTTP client with redirects and transport-level retries disabled.
+///
+/// Cloning is cheap (`Arc`-backed) and shares the underlying connection pool
+/// across routes and credential rotations when passed via `with_http_client`.
+#[derive(Clone)]
+pub struct SharedHttpClient {
+    client: reqwest::Client,
+}
+
+impl fmt::Debug for SharedHttpClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedHttpClient").finish_non_exhaustive()
+    }
+}
+
+impl SharedHttpClient {
+    pub fn new(config: HttpClientConfig) -> Result<Self, LlmError> {
+        if config.connect_timeout_ms == Some(0) {
+            return Err(LlmError::unsupported(
+                "connect_timeout_ms must be greater than zero",
+            ));
+        }
+        if config.pool_idle_timeout_ms == Some(0) {
+            return Err(LlmError::unsupported(
+                "pool_idle_timeout_ms must be greater than zero",
+            ));
+        }
+
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never());
+
+        if let Some(ms) = config.connect_timeout_ms {
+            builder = builder.connect_timeout(Duration::from_millis(ms));
+        }
+        if let Some(ms) = config.pool_idle_timeout_ms {
+            builder = builder.pool_idle_timeout(Duration::from_millis(ms));
+        }
+        if let Some(max_idle) = config.pool_max_idle_per_host {
+            builder = builder.pool_max_idle_per_host(max_idle);
+        }
+
+        let client = builder
+            .build()
+            .map_err(|err| LlmError::unsupported(format!("invalid HTTP client config: {err}")))?;
+
+        Ok(Self { client })
+    }
+
+    pub fn default_client() -> Self {
+        Self::new(HttpClientConfig::default()).expect("default HTTP client config should be valid")
+    }
+
+    pub(crate) fn client(&self) -> &reqwest::Client {
+        &self.client
     }
 }
 

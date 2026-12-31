@@ -1,7 +1,30 @@
 # Taiyi LLM Test Coverage Matrix
 
-> 更新：2026-10-27
-> 当前版本：v0.4.4 已发布；下方旧版本条目为历史证据。
+> 更新：2026-12-31
+> 当前版本：`v0.4.8` 已实现（工作区 **308 通过、0 失败、0 忽略**）；下方旧版本条目为历史证据。
+
+## v0.4.8 回归覆盖
+
+| 能力 | 验证 | 结果 |
+| --- | --- | --- |
+| `SharedHttpClient` 连接池复用与 `stream_idle_timeout_ms` | adapters `runtime_hardening`（Keep-Alive `accept_count == 1`、卡死流超时与健康长流不中断） | 通过 |
+| OpenAI-compatible 兼容与推理输出 | adapters `openai_compatible_driver_smoke` & `openai_compatible_streaming`（空 `tool_calls` 省略、`include_stream_usage(false)`、`reasoning_content`/`reasoning` 映射） | 通过 |
+| 双适配器多模态 `Image` 输入与安全边界 | adapters `multimodal_image` & `runtime_hardening`（OpenAI/Anthropic `Bytes` base64 与 `Url` 映射；拒绝 `system`/`Assistant`/OpenAI `Tool`、非法 MIME、`file://` 与超限字节） | 通过 |
+| 指数退避 + 抖动、半开单探针恢复、JSON `diagnostic_code` | reliable `backoff_strategy`、`half_open_probe`、`fallback_event_sink_smoke`（暂停时钟分布、并发单探针、drop 自动解锁、OpenAI/Anthropic 错误码提取） | 通过 |
+| 配置同步与解耦 YAML 解析 | config `runtime_config_smoke` & `runtime_config_yaml`（v0.4.4–v0.4.8 可选字段校验与 `parse_runtime_config_yaml_checked`） | 通过 |
+
+工作区 **308 通过、0 失败、0 忽略**（adapters 88、catalog 52、config 48、core 18、reliable 102），`cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -A clippy::result_large_err` 全通过。
+
+## v0.4.7 回归覆盖
+
+| 能力 | 验证 | 结果 |
+| --- | --- | --- |
+| OpenAI 流式尾部 `Usage` 顺序与 `ToolCallEnd` 闭合 | adapters `openai_compatible_streaming`（`Usage` 位于 `MessageEnd` 前、`length` 截断闭合工具调用） | 通过 |
+| Anthropic 多 `Tool` 消息合并、`thinking` 块与 `JsonObject` 显式拒绝 | adapters `anthropic_driver_smoke` & `anthropic_streaming` | 通过 |
+| 错误分类状态码优先与带引号 Bearer/多前缀脱敏 | adapters `provider_error_classification` | 通过 |
+| Catalog 生产 loader 路径隔离与 0 成本模型校验 | catalog `catalog_loader` & `catalog_validation` | 通过 |
+
+工作区 **286 通过、0 失败、0 忽略**。
 
 ## v0.4.4 回归覆盖
 

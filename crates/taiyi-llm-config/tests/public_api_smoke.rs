@@ -18,6 +18,7 @@ fn config_public_api_is_importable() {
             max_retries: Some(2),
             response_format_json_object: Some(false),
             provider_option_allowlist: vec!["reasoning_effort".to_string()],
+            ..LlmProviderRequestDefaults::default()
         },
     };
 

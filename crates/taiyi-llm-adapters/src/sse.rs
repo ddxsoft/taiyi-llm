@@ -1,7 +1,7 @@
 //! Pull-based SSE framing. Only the current record and unread network chunk are buffered.
 use futures_core::Stream;
 use futures_util::stream;
-use std::{collections::VecDeque, pin::Pin};
+use std::{collections::VecDeque, pin::Pin, time::Duration};
 use taiyi_llm_core::{LlmError, LlmFailureKind, LlmStreamEvent};
 
 pub(crate) type EventStream = Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send>>;
@@ -56,25 +56,9 @@ pub(crate) fn safe_json_error(err: serde_json::Error) -> Box<dyn std::error::Err
 }
 
 pub(crate) fn validate_request(req: &taiyi_llm_core::LlmRequest) -> Result<(), LlmError> {
-    use taiyi_llm_core::{LlmContentBlock, LlmMessage};
     if req.metadata.cancellation.is_some() {
         return Err(LlmError::Cancelled {
             message: "request cancelled".into(),
-        });
-    }
-    let image = |blocks: &[LlmContentBlock]| {
-        blocks
-            .iter()
-            .any(|b| matches!(b, LlmContentBlock::Image { .. }))
-    };
-    if req.system.as_deref().is_some_and(image)
-        || req.messages.iter().any(|m| match m {
-            LlmMessage::User { content } | LlmMessage::Tool { content, .. } => image(content),
-            LlmMessage::Assistant { content, .. } => content.as_deref().is_some_and(image),
-        })
-    {
-        return Err(LlmError::Unsupported {
-            message: "image input is not supported by this adapter".into(),
         });
     }
     Ok(())
@@ -127,6 +111,7 @@ pub(crate) fn response_stream<P: Parser>(
     parser: P,
     cx: Context,
     max_response_bytes: usize,
+    stream_idle_timeout: Option<Duration>,
 ) -> EventStream {
     let status = response.status().as_u16();
     if response
@@ -172,7 +157,18 @@ pub(crate) fn response_stream<P: Parser>(
                     }
                     Ok(None) => {}
                 }
-                match current.chunk().await {
+                let chunk_result = match stream_idle_timeout {
+                    Some(idle) => match tokio::time::timeout(idle, current.chunk()).await {
+                        Ok(res) => res,
+                        Err(_) => {
+                            let err =
+                                cx.error(LlmFailureKind::Transient, "SSE stream idle timeout");
+                            return Some((Err(err), (None, parser, cx, decoder, pending, total)));
+                        }
+                    },
+                    None => current.chunk().await,
+                };
+                match chunk_result {
                     Ok(Some(bytes)) => {
                         if bytes.len() > max_response_bytes.saturating_sub(total) {
                             let err = crate::transport::limit_error(

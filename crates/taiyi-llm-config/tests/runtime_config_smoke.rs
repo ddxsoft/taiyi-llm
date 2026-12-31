@@ -132,6 +132,7 @@ fn provider_config_supports_bounded_request_defaults() {
             max_retries: Some(2),
             response_format_json_object: Some(true),
             provider_option_allowlist: vec!["reasoning_effort".to_string()],
+            ..LlmProviderRequestDefaults::default()
         },
     };
 
@@ -230,6 +231,7 @@ fn fallback_policy_config_projects_to_runtime_policy() {
         suppress_ttl_ms: Some(60_000),
         fallback_on_invalid_request: Some(true),
         revert_after_ttl_ms: Some(300_000),
+        ..LlmFallbackPolicyConfig::default()
     };
 
     let policy: LlmFallbackPolicy = config.into_policy();
@@ -242,5 +244,99 @@ fn fallback_policy_config_projects_to_runtime_policy() {
     assert_eq!(
         policy.revert_policy,
         FallbackRevertPolicy::AfterTtlMs(300_000)
+    );
+}
+
+#[test]
+fn validates_v0_4_8_runtime_policy_and_transport_default_fields() {
+    use taiyi_llm_config::{LlmBackoffConfig, LlmCredentialCooldownConfig};
+
+    let mut config = LlmRuntimeConfig {
+        providers: vec![provider_config("p")],
+        profiles: vec![profile_config("main", "p")],
+    };
+    config.providers[0].defaults.connect_timeout_ms = Some(5_000);
+    config.providers[0].defaults.stream_idle_timeout_ms = Some(15_000);
+    config.providers[0].defaults.include_stream_usage = Some(false);
+    config.profiles[0].fallback_policy.total_timeout_ms = Some(60_000);
+    config.profiles[0].fallback_policy.max_concurrent_requests = Some(8);
+    config.profiles[0].fallback_policy.credential_cooldown = Some(LlmCredentialCooldownConfig {
+        rate_limit_cooldown_ms: Some(30_000),
+        auth_rejected_cooldown_ms: Some(60_000),
+    });
+    config.profiles[0].fallback_policy.backoff = Some(LlmBackoffConfig::ExponentialWithJitter {
+        base_ms: 100,
+        max_ms: 1_000,
+        jitter_ratio_bps: 5_000,
+    });
+    config.profiles[0].fallback_policy.half_open_probe = Some(true);
+    validate_runtime_config(&config).unwrap();
+
+    // Invalid total_timeout_ms = 0
+    let mut bad = config.clone();
+    bad.profiles[0].fallback_policy.total_timeout_ms = Some(0);
+    assert_eq!(
+        validate_runtime_config(&bad),
+        Err(RuntimeConfigError::InvalidFallbackPolicy {
+            profile_id: "main".into(),
+            field: "total_timeout_ms",
+        })
+    );
+
+    // Invalid backoff jitter > 10_000
+    let mut bad = config.clone();
+    bad.profiles[0].fallback_policy.backoff = Some(LlmBackoffConfig::ExponentialWithJitter {
+        base_ms: 100,
+        max_ms: 1_000,
+        jitter_ratio_bps: 10_001,
+    });
+    assert_eq!(
+        validate_runtime_config(&bad),
+        Err(RuntimeConfigError::InvalidFallbackPolicy {
+            profile_id: "main".into(),
+            field: "backoff",
+        })
+    );
+
+    // stream_idle_timeout_ms without streaming capability
+    let mut bad = config.clone();
+    bad.providers[0].capabilities.streaming = false;
+    assert_eq!(
+        validate_runtime_config(&bad),
+        Err(RuntimeConfigError::UnsupportedProviderDefault {
+            provider_id: "p".into(),
+            field: "stream_idle_timeout_ms",
+            capability: "streaming",
+        })
+    );
+
+    // max_concurrent_requests above Semaphore::MAX_PERMITS is rejected
+    let mut bad = config.clone();
+    bad.profiles[0].fallback_policy.max_concurrent_requests =
+        Some(taiyi_llm_reliable::MAX_CONCURRENT_REQUESTS + 1);
+    assert_eq!(
+        validate_runtime_config(&bad),
+        Err(RuntimeConfigError::InvalidFallbackPolicy {
+            profile_id: "main".into(),
+            field: "max_concurrent_requests",
+        })
+    );
+
+    // Non-consuming &self projection helpers work without dropping fields
+    let fp = &config.profiles[0].fallback_policy;
+    assert_eq!(fp.to_policy().max_attempts_per_route, 2);
+    assert!(matches!(
+        fp.to_backoff_strategy(),
+        taiyi_llm_reliable::BackoffStrategy::ExponentialWithJitter {
+            base_ms: 100,
+            max_ms: 1_000,
+            jitter_ratio_bps: 5_000,
+        }
+    ));
+    assert_eq!(
+        fp.to_credential_cooldown_policy()
+            .unwrap()
+            .rate_limit_cooldown_ms,
+        30_000
     );
 }

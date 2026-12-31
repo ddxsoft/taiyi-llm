@@ -505,3 +505,96 @@ fn assistant_tool_call_replay_request() -> LlmRequest {
         metadata: LlmRequestMetadata::default(),
     }
 }
+
+#[tokio::test]
+async fn omits_empty_tool_calls_from_assistant_message() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(body_json(serde_json::json!({
+            "model": "gpt-test",
+            "messages": [{
+                "role": "assistant",
+                "content": "plain reply"
+            }]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{
+                "message": { "role": "assistant", "content": "ok" },
+                "finish_reason": "stop"
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let req = LlmRequest {
+        messages: vec![LlmMessage::Assistant {
+            content: Some(vec![LlmContentBlock::Text("plain reply".to_string())]),
+            tool_calls: Vec::new(),
+        }],
+        ..empty_request()
+    };
+
+    let response = test_driver(&server, None).complete(req).await.unwrap();
+    assert_eq!(response.finish_reason, Some(LlmFinishReason::Stop));
+}
+
+#[tokio::test]
+async fn maps_openai_reasoning_content_and_reasoning_fallback_to_thinking_block() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "reasoning_content": "deep thought",
+                    "content": "final answer"
+                },
+                "finish_reason": "stop"
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let response = test_driver(&server, None)
+        .complete(empty_request())
+        .await
+        .unwrap();
+    assert_eq!(
+        response.message.content,
+        vec![
+            LlmContentBlock::Thinking("deep thought".to_string()),
+            LlmContentBlock::Text("final answer".to_string()),
+        ]
+    );
+
+    // Also verify `reasoning` fallback when `reasoning_content` is absent
+    let fallback_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "reasoning": "fallback thought",
+                    "content": "answer"
+                },
+                "finish_reason": "stop"
+            }]
+        })))
+        .mount(&fallback_server)
+        .await;
+
+    let response = test_driver(&fallback_server, None)
+        .complete(empty_request())
+        .await
+        .unwrap();
+    assert_eq!(
+        response.message.content,
+        vec![
+            LlmContentBlock::Thinking("fallback thought".to_string()),
+            LlmContentBlock::Text("answer".to_string()),
+        ]
+    );
+}

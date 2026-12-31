@@ -1,8 +1,14 @@
-use std::{pin::Pin, time::Duration};
+use std::pin::Pin;
 
 use futures_core::Stream;
 use futures_util::{stream, StreamExt};
 use taiyi_llm_core::{LlmError, LlmStreamEvent};
+
+use crate::{
+    http_common::{self, HttpEndpoint},
+    media::{self, ImageInputPolicy},
+    HttpTransportPolicy, SharedHttpClient,
+};
 
 #[derive(Clone)]
 pub struct AnthropicDriverConfig {
@@ -19,7 +25,9 @@ pub struct AnthropicDriverConfig {
 pub struct AnthropicDriver {
     config: AnthropicDriverConfig,
     client: reqwest::Client,
-    transport_policy: crate::HttpTransportPolicy,
+    transport_policy: HttpTransportPolicy,
+    image_policy: ImageInputPolicy,
+    stream_idle_timeout_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for AnthropicDriverConfig {
@@ -44,25 +52,46 @@ impl std::fmt::Debug for AnthropicDriver {
 
 impl AnthropicDriver {
     pub fn new(config: AnthropicDriverConfig) -> Self {
-        Self::new_with_transport_policy(config, crate::HttpTransportPolicy::default())
+        Self::new_with_transport_policy(config, HttpTransportPolicy::default())
     }
 
     pub fn new_with_transport_policy(
         config: AnthropicDriverConfig,
-        transport_policy: crate::HttpTransportPolicy,
+        transport_policy: HttpTransportPolicy,
     ) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(config.timeout_ms))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .expect("reqwest client configuration should be valid");
+        Self::with_http_client(config, SharedHttpClient::default_client(), transport_policy)
+    }
 
+    /// Constructs a driver reusing a shared connection pool across calls and credential rotations.
+    pub fn with_http_client(
+        config: AnthropicDriverConfig,
+        shared_client: SharedHttpClient,
+        transport_policy: HttpTransportPolicy,
+    ) -> Self {
         Self {
             config,
-            client,
+            client: shared_client.client().clone(),
             transport_policy,
+            image_policy: ImageInputPolicy::default(),
+            stream_idle_timeout_ms: None,
         }
+    }
+
+    /// Sets a per-chunk idle timeout for SSE streaming responses.
+    pub fn with_stream_idle_timeout_ms(mut self, timeout_ms: u64) -> Result<Self, LlmError> {
+        if timeout_ms == 0 {
+            return Err(LlmError::unsupported(
+                "stream_idle_timeout_ms must be greater than zero",
+            ));
+        }
+        self.stream_idle_timeout_ms = Some(timeout_ms);
+        Ok(self)
+    }
+
+    /// Overrides raw image payload byte limits for multimodal requests.
+    pub fn with_image_input_policy(mut self, policy: ImageInputPolicy) -> Self {
+        self.image_policy = policy;
+        self
     }
 }
 
@@ -73,12 +102,12 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
         req: taiyi_llm_core::LlmRequest,
     ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
         validate_anthropic_request(&req)?;
-        let timeout = req
+        let timeout_ms = req
             .metadata
             .timeout_override_ms
             .unwrap_or(self.config.timeout_ms);
         let url = format!("{}/v1/messages", self.config.base_url.trim_end_matches('/'));
-        let body = self.request_body(req);
+        let body = self.request_body(req)?;
         let mut request = self
             .client
             .post(url)
@@ -89,51 +118,18 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
             request = request.header("x-api-key", api_key);
         }
 
-        let response = request
-            .timeout(Duration::from_millis(timeout))
-            .send()
-            .await
-            .map_err(|err| taiyi_llm_core::LlmError::Provider {
-                kind: taiyi_llm_core::LlmFailureKind::Transient,
-                provider_id: Some(self.config.provider_id.clone()),
-                model: Some(self.config.model.clone()),
-                status: None,
-                body_excerpt: None,
-                retry_after_ms: None,
-                source: Some(Box::new(err.without_url())),
-            })?;
-        let status = response.status();
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        let response_text = crate::transport::read_text(
-            response,
-            self.transport_policy,
-            &self.config.provider_id,
-            &self.config.model,
+        let (status, response_text) = http_common::send_complete(
+            request,
+            HttpEndpoint {
+                provider_id: &self.config.provider_id,
+                model: &self.config.model,
+                response_excerpt_chars: self.config.response_excerpt_chars,
+                transport_policy: self.transport_policy,
+                timeout_ms,
+                stream_idle_timeout_ms: None,
+            },
         )
         .await?;
-
-        if !status.is_success() {
-            let kind = crate::error_classification::classify_provider_error(
-                status.as_u16(),
-                retry_after.as_deref(),
-                &response_text,
-            );
-            return Err(taiyi_llm_core::LlmError::provider(
-                kind.clone(),
-                Some(self.config.provider_id.clone()),
-                Some(self.config.model.clone()),
-                Some(status.as_u16()),
-                Some(crate::error_classification::bounded_body_excerpt(
-                    &response_text,
-                    self.config.response_excerpt_chars,
-                )),
-                retry_after_ms(&kind),
-            ));
-        }
 
         let body: AnthropicMessageResponse =
             serde_json::from_str(&response_text).map_err(|err| {
@@ -141,7 +137,7 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
                     kind: taiyi_llm_core::LlmFailureKind::NonRetryable,
                     provider_id: Some(self.config.provider_id.clone()),
                     model: Some(self.config.model.clone()),
-                    status: Some(status.as_u16()),
+                    status: Some(status),
                     body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
                         &response_text,
                         self.config.response_excerpt_chars,
@@ -171,11 +167,14 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
 }
 
 impl AnthropicDriver {
-    fn request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+    fn request_body(&self, req: taiyi_llm_core::LlmRequest) -> Result<serde_json::Value, LlmError> {
         self.request_body_with_stream(req, false)
     }
 
-    fn streaming_request_body(&self, req: taiyi_llm_core::LlmRequest) -> serde_json::Value {
+    fn streaming_request_body(
+        &self,
+        req: taiyi_llm_core::LlmRequest,
+    ) -> Result<serde_json::Value, LlmError> {
         self.request_body_with_stream(req, true)
     }
 
@@ -183,8 +182,12 @@ impl AnthropicDriver {
         &self,
         req: taiyi_llm_core::LlmRequest,
         stream: bool,
-    ) -> serde_json::Value {
-        let messages = anthropic_messages(req.messages);
+    ) -> Result<serde_json::Value, LlmError> {
+        let mut total_image_bytes = 0usize;
+        if let Some(system) = req.system.as_deref() {
+            media::validate_no_images(system, "system prompt")?;
+        }
+        let messages = anthropic_messages(req.messages, self.image_policy, &mut total_image_bytes)?;
 
         let mut body = serde_json::json!({
             "model": self.config.model,
@@ -196,7 +199,7 @@ impl AnthropicDriver {
         if let Some(system) = req.system {
             object.insert(
                 "system".to_string(),
-                serde_json::Value::String(text_from_blocks(&system)),
+                serde_json::Value::String(http_common::text_from_blocks(&system)),
             );
         }
         if !req.tools.is_empty() {
@@ -212,7 +215,7 @@ impl AnthropicDriver {
             object.insert("stream".to_string(), serde_json::json!(true));
         }
 
-        body
+        Ok(body)
     }
 
     async fn open_stream(
@@ -222,12 +225,15 @@ impl AnthropicDriver {
         if let Err(err) = validate_anthropic_request(&req) {
             return Box::pin(stream::once(async move { Err(err) }));
         }
-        let timeout = req
+        let timeout_ms = req
             .metadata
             .timeout_override_ms
             .unwrap_or(self.config.timeout_ms);
         let url = format!("{}/v1/messages", self.config.base_url.trim_end_matches('/'));
-        let body = self.streaming_request_body(req);
+        let body = match self.streaming_request_body(req) {
+            Ok(body) => body,
+            Err(err) => return Box::pin(stream::once(async move { Err(err) })),
+        };
         let mut request = self
             .client
             .post(url)
@@ -238,78 +244,19 @@ impl AnthropicDriver {
             request = request.header("x-api-key", api_key);
         }
 
-        match request.timeout(Duration::from_millis(timeout)).send().await {
-            Ok(response) => self.stream_from_response(response).await,
-            Err(err) => Box::pin(stream::once(async move {
-                Err(taiyi_llm_core::LlmError::Provider {
-                    kind: taiyi_llm_core::LlmFailureKind::Transient,
-                    provider_id: Some(self.config.provider_id),
-                    model: Some(self.config.model),
-                    status: None,
-                    body_excerpt: None,
-                    retry_after_ms: None,
-                    source: Some(Box::new(err.without_url())),
-                })
-            })),
-        }
-    }
-
-    async fn stream_from_response(
-        self,
-        response: reqwest::Response,
-    ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
-        let status = response.status();
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        if status.is_success() {
-            let cx = crate::sse::Context {
-                provider: self.config.provider_id,
-                model: self.config.model,
-                excerpt: self.config.response_excerpt_chars,
-            };
-            return crate::sse::response_stream(
-                response,
-                AnthropicParser::default(),
-                cx,
-                self.transport_policy.max_response_bytes,
-            );
-        }
-        let response_text = match crate::transport::read_text(
-            response,
-            self.transport_policy,
-            &self.config.provider_id,
-            &self.config.model,
+        http_common::open_sse_stream(
+            request,
+            HttpEndpoint {
+                provider_id: &self.config.provider_id,
+                model: &self.config.model,
+                response_excerpt_chars: self.config.response_excerpt_chars,
+                transport_policy: self.transport_policy,
+                timeout_ms,
+                stream_idle_timeout_ms: self.stream_idle_timeout_ms,
+            },
+            AnthropicParser::default(),
         )
         .await
-        {
-            Ok(text) => text,
-            Err(err) => return Box::pin(stream::once(async move { Err(err) })),
-        };
-
-        if !status.is_success() {
-            let kind = crate::error_classification::classify_provider_error(
-                status.as_u16(),
-                retry_after.as_deref(),
-                &response_text,
-            );
-            let err = taiyi_llm_core::LlmError::provider(
-                kind.clone(),
-                Some(self.config.provider_id),
-                Some(self.config.model),
-                Some(status.as_u16()),
-                Some(crate::error_classification::bounded_body_excerpt(
-                    &response_text,
-                    self.config.response_excerpt_chars,
-                )),
-                retry_after_ms(&kind),
-            );
-            return Box::pin(stream::once(async move { Err(err) }));
-        }
-
-        unreachable!("successful responses return the incremental stream above")
     }
 }
 
@@ -518,7 +465,11 @@ fn validate_anthropic_request(req: &taiyi_llm_core::LlmRequest) -> Result<(), Ll
     Ok(())
 }
 
-fn anthropic_messages(messages: Vec<taiyi_llm_core::LlmMessage>) -> Vec<serde_json::Value> {
+fn anthropic_messages(
+    messages: Vec<taiyi_llm_core::LlmMessage>,
+    image_policy: ImageInputPolicy,
+    total_image_bytes: &mut usize,
+) -> Result<Vec<serde_json::Value>, LlmError> {
     let mut output = Vec::with_capacity(messages.len());
     let mut pending_tool_results: Vec<serde_json::Value> = Vec::new();
 
@@ -528,10 +479,19 @@ fn anthropic_messages(messages: Vec<taiyi_llm_core::LlmMessage>) -> Vec<serde_js
                 tool_call_id,
                 content,
             } => {
+                let tool_content = if media::has_images(&content) {
+                    serde_json::Value::Array(anthropic_content_blocks(
+                        content,
+                        image_policy,
+                        total_image_bytes,
+                    )?)
+                } else {
+                    serde_json::Value::String(http_common::text_from_blocks(&content))
+                };
                 pending_tool_results.push(serde_json::json!({
                     "type": "tool_result",
                     "tool_use_id": tool_call_id,
-                    "content": text_from_blocks(&content),
+                    "content": tool_content,
                 }));
             }
             other => {
@@ -541,7 +501,7 @@ fn anthropic_messages(messages: Vec<taiyi_llm_core::LlmMessage>) -> Vec<serde_js
                         "content": std::mem::take(&mut pending_tool_results),
                     }));
                 }
-                output.push(anthropic_message(other));
+                output.push(anthropic_message(other, image_policy, total_image_bytes)?);
             }
         }
     }
@@ -553,62 +513,69 @@ fn anthropic_messages(messages: Vec<taiyi_llm_core::LlmMessage>) -> Vec<serde_js
         }));
     }
 
-    output
+    Ok(output)
 }
 
-fn anthropic_message(message: taiyi_llm_core::LlmMessage) -> serde_json::Value {
+fn anthropic_message(
+    message: taiyi_llm_core::LlmMessage,
+    image_policy: ImageInputPolicy,
+    total_image_bytes: &mut usize,
+) -> Result<serde_json::Value, LlmError> {
     match message {
-        taiyi_llm_core::LlmMessage::User { content } => serde_json::json!({
+        taiyi_llm_core::LlmMessage::User { content } => Ok(serde_json::json!({
             "role": "user",
-            "content": anthropic_content_blocks(content),
-        }),
+            "content": anthropic_content_blocks(content, image_policy, total_image_bytes)?,
+        })),
         taiyi_llm_core::LlmMessage::Assistant {
             content,
             tool_calls,
         } => {
-            let mut blocks = content
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(anthropic_content_block)
-                .collect::<Vec<_>>();
+            if let Some(blocks) = content.as_deref() {
+                media::validate_no_images(blocks, "assistant message")?;
+            }
+            let mut blocks = anthropic_content_blocks(
+                content.unwrap_or_default(),
+                image_policy,
+                total_image_bytes,
+            )?;
             blocks.extend(tool_calls.into_iter().map(anthropic_tool_use_block));
-            serde_json::json!({
+            Ok(serde_json::json!({
                 "role": "assistant",
                 "content": blocks,
-            })
+            }))
         }
-        taiyi_llm_core::LlmMessage::Tool {
-            tool_call_id,
-            content,
-        } => serde_json::json!({
-            "role": "user",
-            "content": [{
-                "type": "tool_result",
-                "tool_use_id": tool_call_id,
-                "content": text_from_blocks(&content),
-            }],
-        }),
+        taiyi_llm_core::LlmMessage::Tool { .. } => {
+            unreachable!("tool messages are merged in anthropic_messages")
+        }
     }
 }
 
 fn anthropic_content_blocks(
     blocks: Vec<taiyi_llm_core::LlmContentBlock>,
-) -> Vec<serde_json::Value> {
-    blocks
-        .into_iter()
-        .filter_map(anthropic_content_block)
-        .collect()
-}
-
-fn anthropic_content_block(block: taiyi_llm_core::LlmContentBlock) -> Option<serde_json::Value> {
-    match block {
-        taiyi_llm_core::LlmContentBlock::Text(text)
-        | taiyi_llm_core::LlmContentBlock::Thinking(text) => Some(serde_json::json!({
-            "type": "text",
-            "text": text,
-        })),
-        taiyi_llm_core::LlmContentBlock::Image { .. } => None,
+    image_policy: ImageInputPolicy,
+    total_image_bytes: &mut usize,
+) -> Result<Vec<serde_json::Value>, LlmError> {
+    let mut output = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        match block {
+            taiyi_llm_core::LlmContentBlock::Text(text)
+            | taiyi_llm_core::LlmContentBlock::Thinking(text) => {
+                output.push(serde_json::json!({
+                    "type": "text",
+                    "text": text,
+                }));
+            }
+            taiyi_llm_core::LlmContentBlock::Image { media_type, source } => {
+                output.push(media::encode_anthropic_image(
+                    &media_type,
+                    &source,
+                    image_policy,
+                    total_image_bytes,
+                )?);
+            }
+        }
     }
+    Ok(output)
 }
 
 fn anthropic_tool_use_block(tool_call: taiyi_llm_core::LlmToolCall) -> serde_json::Value {
@@ -626,18 +593,6 @@ fn anthropic_tool(tool: taiyi_llm_core::LlmTool) -> serde_json::Value {
         "description": tool.description,
         "input_schema": tool.parameters.schema,
     })
-}
-
-fn text_from_blocks(blocks: &[taiyi_llm_core::LlmContentBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|block| match block {
-            taiyi_llm_core::LlmContentBlock::Text(text)
-            | taiyi_llm_core::LlmContentBlock::Thinking(text) => Some(text.as_str()),
-            taiyi_llm_core::LlmContentBlock::Image { .. } => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn anthropic_finish_reason(reason: String) -> taiyi_llm_core::LlmFinishReason {
@@ -782,12 +737,5 @@ fn anthropic_stream_error_kind(error_type: Option<&str>) -> taiyi_llm_core::LlmF
         Some("overloaded_error") => taiyi_llm_core::LlmFailureKind::ProviderOverloaded,
         Some("api_error") => taiyi_llm_core::LlmFailureKind::Transient,
         _ => taiyi_llm_core::LlmFailureKind::Transient,
-    }
-}
-
-fn retry_after_ms(kind: &taiyi_llm_core::LlmFailureKind) -> Option<u64> {
-    match kind {
-        taiyi_llm_core::LlmFailureKind::RateLimited { retry_after_ms } => *retry_after_ms,
-        _ => None,
     }
 }

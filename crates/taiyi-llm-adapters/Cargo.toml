@@ -7,6 +7,7 @@ repository.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64 = "0.22"
 bytes.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
@@ -15,6 +16,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 taiyi-llm-core = { path = "../taiyi-llm-core" }
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 tokio.workspace = true

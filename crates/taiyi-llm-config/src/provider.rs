@@ -34,6 +34,12 @@ pub struct LlmProviderConfig {
 pub struct LlmProviderRequestDefaults {
     pub timeout_ms: Option<u64>,
     pub stream_timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_idle_timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_stream_usage: Option<bool>,
     pub max_retries: Option<usize>,
     pub response_format_json_object: Option<bool>,
     #[serde(default)]

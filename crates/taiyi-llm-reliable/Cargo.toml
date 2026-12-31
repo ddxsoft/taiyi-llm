@@ -9,10 +9,10 @@ repository.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 taiyi-llm-core = { path = "../taiyi-llm-core" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "sync"] }
 
 [dev-dependencies]
-serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

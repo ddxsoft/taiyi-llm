@@ -216,7 +216,7 @@ async fn truncated_and_malformed_known_events_fail() {
 }
 
 #[tokio::test]
-async fn pre_cancel_and_images_fail_without_network() {
+async fn pre_cancel_and_invalid_images_fail_without_network() {
     for anthropic in [false, true] {
         let d = driver(anthropic, "http://127.0.0.1:1".into(), 500);
         let mut req = request();
@@ -230,12 +230,10 @@ async fn pre_cancel_and_images_fail_without_network() {
             Some(Err(LlmError::Cancelled { .. }))
         ));
         let mut req = request();
-        req.messages.push(LlmMessage::User {
-            content: vec![LlmContentBlock::Image {
-                media_type: "image/png".into(),
-                source: LlmImageSource::Url("https://example.test/x.png".into()),
-            }],
-        });
+        req.system = Some(vec![LlmContentBlock::Image {
+            media_type: "image/png".into(),
+            source: LlmImageSource::Url("https://example.test/x.png".into()),
+        }]);
         assert!(matches!(
             d.complete(req.clone()).await,
             Err(LlmError::Unsupported { .. })
@@ -245,6 +243,247 @@ async fn pre_cancel_and_images_fail_without_network() {
             Some(Err(LlmError::Unsupported { .. }))
         ));
     }
+}
+
+#[tokio::test]
+async fn shared_http_client_reuses_keep_alive_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepts_bg = accepts.clone();
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        accepts_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let body = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let mut buf = [0u8; 4096];
+        for _ in 0..2 {
+            let mut req = Vec::new();
+            loop {
+                let n = socket.read(&mut buf).unwrap();
+                if n == 0 {
+                    return;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if let Some(end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&req[..end]);
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if req.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            socket.write_all(response.as_bytes()).unwrap();
+            socket.flush().unwrap();
+        }
+    });
+
+    let shared = SharedHttpClient::new(HttpClientConfig::default()).unwrap();
+    for _ in 0..2 {
+        let d = OpenAiCompatibleDriver::with_http_client(
+            OpenAiCompatibleDriverConfig {
+                provider_id: "p".into(),
+                base_url: url.clone(),
+                model: "m".into(),
+                api_key: None,
+                timeout_ms: 2_000,
+                response_excerpt_chars: 128,
+            },
+            shared.clone(),
+            HttpTransportPolicy::default(),
+        );
+        d.complete(request()).await.unwrap();
+    }
+    assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn stream_idle_timeout_allows_long_active_stream_and_aborts_stalled_stream() {
+    // 1. Stalled stream exceeds idle timeout -> Transient error
+    let (first, rest) = frames(false);
+    let (url, _never_release) = server(first.into_bytes(), rest.into_bytes(), true);
+    let d = OpenAiCompatibleDriver::new(OpenAiCompatibleDriverConfig {
+        provider_id: "p".into(),
+        base_url: url,
+        model: "m".into(),
+        api_key: None,
+        timeout_ms: 2_000,
+        response_excerpt_chars: 256,
+    })
+    .with_stream_idle_timeout_ms(80)
+    .unwrap();
+    let events: Vec<_> = d.stream(request()).collect().await;
+    assert!(matches!(
+        events.last(),
+        Some(Err(LlmError::Provider {
+            kind: LlmFailureKind::Transient,
+            ..
+        }))
+    ));
+
+    // 2. Active stream sends chunks every 110ms for ~440ms total (> header timeout_ms=300, < idle=500) -> succeeds!
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut req = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = socket.read(&mut buf).unwrap();
+            if n == 0 {
+                return;
+            }
+            req.extend_from_slice(&buf[..n]);
+            if let Some(end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&req[..end]);
+                let len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                if req.len() >= end + 4 + len {
+                    break;
+                }
+            }
+        }
+        let _ = socket.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        );
+        let chunks = [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"c\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        ];
+        for c in chunks {
+            std::thread::sleep(Duration::from_millis(110));
+            let _ = write!(socket, "{:x}\r\n{}\r\n", c.len(), c);
+            let _ = socket.flush();
+        }
+        let _ = socket.write_all(b"0\r\n\r\n");
+    });
+
+    let d = OpenAiCompatibleDriver::new(OpenAiCompatibleDriverConfig {
+        provider_id: "p".into(),
+        base_url: url,
+        model: "m".into(),
+        api_key: None,
+        timeout_ms: 300,
+        response_excerpt_chars: 256,
+    })
+    .with_stream_idle_timeout_ms(500)
+    .unwrap();
+    let events: Vec<_> = d.stream(request()).collect().await;
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Ok(LlmStreamEvent::MessageEnd { .. }))));
+
+    // 3. Stalled non-2xx error body with stream_idle_timeout_ms must time out as Transient (never hang)
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (_hold_tx, hold_rx) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = socket.read(&mut buf);
+        let _ = socket.write_all(
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+        );
+        let _ = socket.flush();
+        let _ = hold_rx.recv_timeout(Duration::from_secs(3));
+    });
+
+    let d = OpenAiCompatibleDriver::new(OpenAiCompatibleDriverConfig {
+        provider_id: "p".into(),
+        base_url: url,
+        model: "m".into(),
+        api_key: None,
+        timeout_ms: 1_000,
+        response_excerpt_chars: 256,
+    })
+    .with_stream_idle_timeout_ms(80)
+    .unwrap();
+    let events: Vec<_> =
+        tokio::time::timeout(Duration::from_secs(2), d.stream(request()).collect())
+            .await
+            .expect("non-2xx error body hung indefinitely");
+    assert!(matches!(
+        events.as_slice(),
+        [Err(LlmError::Provider {
+            kind: LlmFailureKind::Transient,
+            status: Some(503),
+            ..
+        })]
+    ));
+}
+
+#[test]
+fn shared_http_client_and_stream_idle_timeout_reject_zero_values() {
+    assert!(matches!(
+        SharedHttpClient::new(HttpClientConfig {
+            connect_timeout_ms: Some(0),
+            ..HttpClientConfig::default()
+        }),
+        Err(LlmError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        SharedHttpClient::new(HttpClientConfig {
+            pool_idle_timeout_ms: Some(0),
+            ..HttpClientConfig::default()
+        }),
+        Err(LlmError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        OpenAiCompatibleDriver::new(OpenAiCompatibleDriverConfig {
+            provider_id: "p".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            model: "m".into(),
+            api_key: None,
+            timeout_ms: 1_000,
+            response_excerpt_chars: 64,
+        })
+        .with_stream_idle_timeout_ms(0),
+        Err(LlmError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        AnthropicDriver::new(AnthropicDriverConfig {
+            provider_id: "p".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            model: "m".into(),
+            api_key: None,
+            anthropic_version: "2023-06-01".into(),
+            timeout_ms: 1_000,
+            response_excerpt_chars: 64,
+        })
+        .with_stream_idle_timeout_ms(0),
+        Err(LlmError::Unsupported { .. })
+    ));
 }
 
 #[tokio::test]

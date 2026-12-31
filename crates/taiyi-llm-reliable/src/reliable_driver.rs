@@ -6,9 +6,10 @@ use taiyi_llm_core::{
 };
 
 use crate::events::NoopFallbackEventSink;
+use crate::suppress::{HalfOpenProbeGuard, RouteAvailability};
 use crate::{
-    CredentialPool, CredentialRef, FallbackRevertPolicy, LlmDriverFactory, LlmFallbackEvent,
-    LlmFallbackEventKind, LlmFallbackEventSink, LlmFallbackPolicy, LlmRoute,
+    BackoffStrategy, CredentialPool, CredentialRef, FallbackRevertPolicy, LlmDriverFactory,
+    LlmFallbackEvent, LlmFallbackEventKind, LlmFallbackEventSink, LlmFallbackPolicy, LlmRoute,
     ProfileSuppressRegistry,
 };
 
@@ -16,6 +17,8 @@ pub struct ReliableLlmDriver<F> {
     factory: Arc<F>,
     routes: Vec<LlmRoute>,
     policy: LlmFallbackPolicy,
+    backoff_strategy: BackoffStrategy,
+    half_open_probe: bool,
     event_sink: Arc<dyn LlmFallbackEventSink>,
     suppress: Arc<ProfileSuppressRegistry>,
     cooldown: Option<Arc<crate::cooldown::CredentialCooldownState>>,
@@ -26,6 +29,8 @@ pub struct ReliableLlmDriverBuilder<F> {
     factory: F,
     routes: Vec<LlmRoute>,
     policy: LlmFallbackPolicy,
+    backoff_strategy: BackoffStrategy,
+    half_open_probe: bool,
     event_sink: Arc<dyn LlmFallbackEventSink>,
     suppress: Arc<ProfileSuppressRegistry>,
     credential_cooldown: Option<crate::CredentialCooldownPolicy>,
@@ -38,6 +43,8 @@ impl<F> ReliableLlmDriverBuilder<F> {
             factory,
             routes: Vec::new(),
             policy: LlmFallbackPolicy::default(),
+            backoff_strategy: BackoffStrategy::default(),
+            half_open_probe: false,
             event_sink: Arc::new(NoopFallbackEventSink),
             suppress: Arc::new(ProfileSuppressRegistry::default()),
             credential_cooldown: None,
@@ -52,6 +59,19 @@ impl<F> ReliableLlmDriverBuilder<F> {
 
     pub fn policy(mut self, policy: LlmFallbackPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Configures retry backoff strategy within a route. Defaults to `BackoffStrategy::Linear`.
+    pub fn backoff_strategy(mut self, strategy: BackoffStrategy) -> Self {
+        self.backoff_strategy = strategy;
+        self
+    }
+
+    /// Enables single-probe half-open recovery when a TTL suppression expires.
+    /// Disabled by default.
+    pub fn half_open_probe(mut self, enabled: bool) -> Self {
+        self.half_open_probe = enabled;
         self
     }
 
@@ -93,6 +113,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
             ));
         }
 
+        self.backoff_strategy.validate()?;
         if let Some(policy) = &self.credential_cooldown {
             policy.validate()?;
         }
@@ -107,6 +128,8 @@ impl<F> ReliableLlmDriverBuilder<F> {
             factory: Arc::new(self.factory),
             routes: self.routes,
             policy: self.policy,
+            backoff_strategy: self.backoff_strategy,
+            half_open_probe: self.half_open_probe,
             event_sink: self.event_sink,
             suppress: self.suppress,
             cooldown,
@@ -130,8 +153,12 @@ where
             let mut run = Run::new(self.clone_runtime(), req);
             loop {
                 let driver = run.driver().await?;
-                match driver.complete(run.req.clone()).await {
-                    Ok(response) => return Ok(response),
+                let attempt_req = run.take_or_clone_req();
+                match driver.complete(attempt_req).await {
+                    Ok(response) => {
+                        run.mark_route_succeeded();
+                        return Ok(response);
+                    }
                     Err(error) => run.fail(error, None).await?,
                 }
             }
@@ -163,7 +190,10 @@ where
             loop {
                 if state.upstream.is_none() {
                     match state.run.driver().await {
-                        Ok(driver) => state.upstream = Some(driver.stream(state.run.req.clone())),
+                        Ok(driver) => {
+                            let attempt_req = state.run.take_or_clone_req();
+                            state.upstream = Some(driver.stream(attempt_req));
+                        }
                         Err(error) => {
                             state.done = true;
                             return Some((Err(error), state));
@@ -178,6 +208,7 @@ where
                     .await
                 {
                     Some(Ok(event)) => {
+                        state.run.mark_route_succeeded();
                         state.saw_end |= matches!(event, LlmStreamEvent::MessageEnd { .. });
                         state.phase = next_stream_phase(state.phase, &event);
                         return Some((Ok(event), state));
@@ -222,6 +253,8 @@ impl<F: Clone> ReliableLlmDriver<F> {
             factory: self.factory.clone(),
             routes: self.routes.clone(),
             policy: self.policy.clone(),
+            backoff_strategy: self.backoff_strategy.clone(),
+            half_open_probe: self.half_open_probe,
             event_sink: self.event_sink.clone(),
             suppress: self.suppress.clone(),
             cooldown: self.cooldown.clone(),
@@ -242,11 +275,15 @@ struct StreamRun<F> {
 /// One execution's route/credential lease, shared by complete and stream paths.
 struct Run<F> {
     runtime: ReliableLlmDriver<F>,
-    req: LlmRequest,
+    req: Option<LlmRequest>,
+    request_id: Option<String>,
+    cancelled: bool,
+    single_shot: bool,
     index: usize,
     attempt: usize,
     selected: bool,
     credential: Option<CredentialRef>,
+    active_probe: Option<HalfOpenProbeGuard>,
     last_error: Option<LlmError>,
     cooldown_error: Option<LlmError>,
     fallback: bool,
@@ -254,17 +291,41 @@ struct Run<F> {
 }
 impl<F: LlmDriverFactory> Run<F> {
     fn new(runtime: ReliableLlmDriver<F>, req: LlmRequest) -> Self {
+        let single_shot = runtime.routes.len() == 1 && runtime.policy.max_attempts_per_route == 1;
+        let request_id = req.metadata.request_id.clone();
+        let cancelled = req.metadata.cancellation.is_some();
         Self {
             runtime,
-            req,
+            req: Some(req),
+            request_id,
+            cancelled,
+            single_shot,
             index: 0,
             attempt: 1,
             selected: false,
             credential: None,
+            active_probe: None,
             last_error: None,
             cooldown_error: None,
             fallback: false,
             streaming: false,
+        }
+    }
+    fn take_or_clone_req(&mut self) -> LlmRequest {
+        if self.single_shot {
+            self.req
+                .take()
+                .expect("single-shot request is consumed once")
+        } else {
+            self.req
+                .as_ref()
+                .expect("request retained for retries")
+                .clone()
+        }
+    }
+    fn mark_route_succeeded(&mut self) {
+        if let Some(probe) = self.active_probe.take() {
+            probe.mark_succeeded();
         }
     }
     fn streaming(runtime: ReliableLlmDriver<F>, req: LlmRequest) -> Self {
@@ -329,6 +390,7 @@ impl<F: LlmDriverFactory> Run<F> {
                 Some(retry_after_ms),
             ));
         }
+        self.active_probe = None;
         self.index += 1;
         self.selected = false;
         self.credential = None;
@@ -356,18 +418,29 @@ impl<F: LlmDriverFactory> Run<F> {
     }
 
     async fn driver(&mut self) -> Result<Arc<dyn LlmDriver>, LlmError> {
-        if self.req.metadata.cancellation.is_some() {
+        if self.cancelled {
             return Err(LlmError::Cancelled {
                 message: "request cancelled".into(),
             });
         }
         loop {
             if !self.selected {
+                let mut acquired_probe = None;
                 while let Some(route) = self.runtime.routes.get(self.index) {
-                    if !self.runtime.suppress.is_suppressed(&route.route_id).await {
-                        break;
+                    match self
+                        .runtime
+                        .suppress
+                        .try_acquire_route(&route.route_id, self.runtime.half_open_probe)
+                    {
+                        RouteAvailability::Available => break,
+                        RouteAvailability::Probe(guard) => {
+                            acquired_probe = Some(guard);
+                            break;
+                        }
+                        RouteAvailability::Suppressed => {
+                            self.index += 1;
+                        }
                     }
-                    self.index += 1;
                 }
                 let Some(route) = self.runtime.routes.get(self.index) else {
                     return Err(self
@@ -384,6 +457,7 @@ impl<F: LlmDriverFactory> Run<F> {
                     self.credential = match self.select_credential(None) {
                         Ok(reference) => reference,
                         Err(Some(ms)) => {
+                            drop(acquired_probe);
                             self.skip_cooling_route(ms);
                             continue;
                         }
@@ -392,10 +466,11 @@ impl<F: LlmDriverFactory> Run<F> {
                         }
                     };
                 }
+                self.active_probe = acquired_probe;
                 if self.fallback {
                     let mut event = LlmFallbackEvent::new(
                         LlmFallbackEventKind::FallbackSelected,
-                        self.req.metadata.request_id.clone(),
+                        self.request_id.clone(),
                         route,
                         None,
                         None,
@@ -456,7 +531,12 @@ impl<F: LlmDriverFactory> Run<F> {
         let retry_eligible =
             budget && (rotation_possible || policy.should_retry_within_route(&kind));
         let delay = if retry_eligible {
-            retry_delay_ms(policy, self.attempt, retry_after_hint_ms(&error))
+            self.runtime.backoff_strategy.compute_delay_ms(
+                policy,
+                self.attempt,
+                retry_after_hint_ms(&error),
+                crate::policy::next_jitter_u64(),
+            )
         } else {
             None
         };
@@ -473,7 +553,7 @@ impl<F: LlmDriverFactory> Run<F> {
             &error,
             LlmFallbackEvent::new(
                 LlmFallbackEventKind::RouteFailed,
-                self.req.metadata.request_id.clone(),
+                self.request_id.clone(),
                 route,
                 Some(kind.clone()),
                 Some(self.attempt),
@@ -500,23 +580,35 @@ impl<F: LlmDriverFactory> Run<F> {
             return Ok(());
         }
         if !policy.should_fallback(&kind) {
+            self.active_probe = None;
             return Err(error);
         }
-        if !credential_managed && !wait_exceeds_limit && should_suppress_route(&kind) {
-            match policy.revert_policy {
-                FallbackRevertPolicy::ManualOnly => {
-                    self.runtime.suppress.suppress_manual(&route.route_id).await
-                }
+        let suppress_on_probe =
+            self.active_probe.is_some() && !credential_managed && should_suppress_route(&kind);
+        if (!credential_managed && !wait_exceeds_limit && should_suppress_route(&kind))
+            || suppress_on_probe
+        {
+            let ttl = match policy.revert_policy {
+                FallbackRevertPolicy::ManualOnly => None,
                 FallbackRevertPolicy::AfterTtlMs(ttl) => {
-                    self.runtime
-                        .suppress
-                        .suppress(
-                            &route.route_id,
-                            Duration::from_millis(ttl.max(policy.suppress_ttl_ms)),
-                        )
-                        .await
+                    Some(Duration::from_millis(ttl.max(policy.suppress_ttl_ms)))
+                }
+            };
+            if let Some(probe) = self.active_probe.take() {
+                probe.mark_failed_resuppress(ttl);
+            } else {
+                match ttl {
+                    None => self.runtime.suppress.suppress_manual(&route.route_id).await,
+                    Some(duration) => {
+                        self.runtime
+                            .suppress
+                            .suppress(&route.route_id, duration)
+                            .await
+                    }
                 }
             }
+        } else {
+            self.active_probe = None;
         }
         self.last_error = Some(error);
         self.index += 1;
@@ -607,17 +699,6 @@ pub(crate) fn retry_after_hint_ms(error: &LlmError) -> Option<u64> {
         .chain(nested)
         .max()
         .filter(|ms| *ms > 0)
-}
-
-fn retry_delay_ms(policy: &LlmFallbackPolicy, attempt: usize, hint: Option<u64>) -> Option<u64> {
-    if hint.is_some_and(|ms| ms > policy.max_backoff_ms) {
-        return None;
-    }
-    let local = policy
-        .base_backoff_ms
-        .saturating_mul(attempt as u64)
-        .min(policy.max_backoff_ms);
-    Some(local.max(hint.unwrap_or(0)))
 }
 
 #[cfg(test)]

@@ -380,3 +380,65 @@ async fn closes_open_tool_calls_when_stream_finishes_with_length() {
         ]
     );
 }
+
+#[tokio::test]
+async fn can_disable_stream_include_usage_option() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(body_json(serde_json::json!({
+            "model": "gpt-test",
+            "messages": [],
+            "stream": true
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let driver = test_driver(&server, None).with_stream_include_usage(false);
+    let events = collect_stream(&driver, empty_request()).await.unwrap();
+    assert_eq!(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::TextDelta("ok".to_string()),
+            LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::Stop),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn maps_streaming_reasoning_content_to_thinking_delta() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan \"},\"finish_reason\":null}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"reasoning\":\"step 2\"},\"finish_reason\":null}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let events = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap();
+    assert_eq!(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::ThinkingDelta("plan ".to_string()),
+            LlmStreamEvent::ThinkingDelta("step 2".to_string()),
+            LlmStreamEvent::TextDelta("done".to_string()),
+            LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::Stop),
+            },
+        ]
+    );
+}
