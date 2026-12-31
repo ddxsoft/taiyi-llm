@@ -158,6 +158,7 @@ fn rejects_cost_with_missing_effective_date() {
         output_token_price: Some(usd_price(200)),
         effective_date: " ".to_string(),
         source: None,
+        ..Default::default()
     });
     let catalog = ModelCatalog {
         providers: vec![entry],
@@ -179,6 +180,7 @@ fn allows_zero_token_price_for_local_or_free_models() {
         output_token_price: Some(usd_price(0)),
         effective_date: "2026-06-02".to_string(),
         source: None,
+        ..Default::default()
     });
     let catalog = ModelCatalog {
         providers: vec![entry],
@@ -199,6 +201,30 @@ fn rejects_mixed_cost_currency() {
         }),
         effective_date: "2026-06-02".to_string(),
         source: None,
+        ..Default::default()
+    });
+    let catalog = ModelCatalog {
+        providers: vec![entry],
+    };
+
+    let error = validate_model_catalog(&catalog).unwrap_err();
+
+    assert!(matches!(error, CatalogError::MixedCostCurrency { .. }));
+}
+
+#[test]
+fn rejects_mixed_currency_in_optional_breakdown_prices() {
+    let mut entry = provider("static", "model");
+    entry.models[0].cost = Some(ModelCost {
+        input_token_price: Some(usd_price(100)),
+        output_token_price: Some(usd_price(200)),
+        cached_input_token_price: Some(TokenPrice {
+            amount_microunits: 25,
+            currency: "EUR".to_string(),
+            unit: TokenPriceUnit::PerMillionTokens,
+        }),
+        effective_date: "2026-12-31".to_string(),
+        ..Default::default()
     });
     let catalog = ModelCatalog {
         providers: vec![entry],

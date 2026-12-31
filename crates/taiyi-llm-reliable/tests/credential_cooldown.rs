@@ -17,6 +17,7 @@ fn request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: Default::default(),
+        ..Default::default()
     }
 }
 fn response() -> LlmResponse {
@@ -277,22 +278,22 @@ async fn v045_all_cooled_returns_local_hint_without_fake_attempt() {
     );
     assert!(matches!(
         rig.driver.complete(request()).await,
-        Err(LlmError::Provider {
-            kind: LlmFailureKind::RateLimited {
-                retry_after_ms: None
-            },
-            status: None,
-            body_excerpt: None,
-            retry_after_ms: None,
-            ..
-        })
+        Err(LlmError::Provider(provider))
+            if provider.kind == LlmFailureKind::RateLimited { retry_after_ms: None }
+                && provider.status.is_none()
+                && provider.body_excerpt.is_none()
+                && provider.retry_after_ms.is_none()
     ));
     let before = rig.sink.events().len();
     let error = rig.driver.complete(request()).await.unwrap_err();
-    assert!(matches!(error, LlmError::Provider {
-        kind: LlmFailureKind::RateLimited { retry_after_ms: Some(1_000) },
-        retry_after_ms: Some(1_000), status: None, body_excerpt: Some(ref code), ..
-    } if code == "credential_cooldown_active"));
+    assert!(matches!(
+        error,
+        LlmError::Provider(ref provider)
+            if provider.kind == LlmFailureKind::RateLimited { retry_after_ms: Some(1_000) }
+                && provider.retry_after_ms == Some(1_000)
+                && provider.status.is_none()
+                && provider.body_excerpt.as_deref() == Some("credential_cooldown_active")
+    ));
     assert_eq!(rig.issued().len(), 1);
     assert_eq!(rig.sink.events().len(), before);
 }
@@ -324,6 +325,7 @@ async fn v045_stream_after_visible_event_records_without_replay() {
             input_tokens: Some(1),
             output_tokens: Some(0),
             total_tokens: Some(1),
+            ..Default::default()
         }),
         LlmStreamEvent::ToolCallArgumentsDelta {
             id: "call-1".into(),
@@ -346,10 +348,7 @@ async fn v045_stream_after_visible_event_records_without_replay() {
         assert_eq!(output.next().await.unwrap().unwrap(), first);
         assert!(matches!(
             output.next().await,
-            Some(Err(LlmError::Provider {
-                kind: LlmFailureKind::AuthRejected,
-                ..
-            }))
+            Some(Err(LlmError::Provider(provider))) if provider.kind == LlmFailureKind::AuthRejected
         ));
         assert!(output.next().await.is_none());
         assert_eq!(rig.issued().len(), 1);
@@ -534,30 +533,26 @@ async fn v045_multiple_cold_routes_preserve_real_error_precedence() {
     );
     assert!(matches!(
         rig.driver.complete(request()).await,
-        Err(LlmError::Provider {
-            kind: LlmFailureKind::AuthRejected,
-            ..
-        })
+        Err(LlmError::Provider(provider)) if provider.kind == LlmFailureKind::AuthRejected
     ));
     assert_eq!(rig.issued().len(), 2);
     let events = rig.sink.events().len();
-    assert!(
-        matches!(rig.driver.complete(request()).await, Err(LlmError::Provider {
-        kind: LlmFailureKind::RateLimited { retry_after_ms: Some(1_000) },
-        provider_id: Some(ref id), status: None, ..
-    }) if id == "provider")
-    );
+    assert!(matches!(
+        rig.driver.complete(request()).await,
+        Err(LlmError::Provider(provider))
+            if provider.kind == LlmFailureKind::RateLimited { retry_after_ms: Some(1_000) }
+                && provider.provider_id.as_deref() == Some("provider")
+                && provider.status.is_none()
+    ));
     assert_eq!(rig.issued().len(), 2);
     assert_eq!(rig.sink.events().len(), events);
     tokio::time::advance(Duration::from_millis(1_000)).await;
     assert!(matches!(
         rig.driver.complete(request()).await,
-        Err(LlmError::Provider {
-            kind: LlmFailureKind::Transient,
-            retry_after_ms: None,
-            body_excerpt: None,
-            ..
-        })
+        Err(LlmError::Provider(provider))
+            if provider.kind == LlmFailureKind::Transient
+                && provider.retry_after_ms.is_none()
+                && provider.body_excerpt.is_none()
     ));
     assert_eq!(rig.issued().len(), 3);
 }

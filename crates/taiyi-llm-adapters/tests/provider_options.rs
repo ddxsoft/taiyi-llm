@@ -23,6 +23,7 @@ fn request() -> LlmRequest {
         temperature: None,
         max_tokens: Some(512),
         metadata: Default::default(),
+        ..Default::default()
     }
 }
 

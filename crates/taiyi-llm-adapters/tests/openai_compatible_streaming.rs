@@ -2,7 +2,7 @@ use futures_util::StreamExt;
 use taiyi_llm_adapters::{OpenAiCompatibleDriver, OpenAiCompatibleDriverConfig};
 use taiyi_llm_core::{
     LlmContentBlock, LlmDriver, LlmError, LlmFailureKind, LlmFinishReason, LlmMessage, LlmRequest,
-    LlmRequestMetadata, LlmStreamEvent, LlmTool, LlmToolParameterSchema, LlmUsage,
+    LlmRequestMetadata, LlmStreamEvent, LlmTool, LlmToolParameterSchema, LlmUsage, LlmUsageSource,
 };
 use wiremock::{
     matchers::{body_json, method, path},
@@ -29,6 +29,7 @@ fn empty_request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     }
 }
 
@@ -97,6 +98,7 @@ async fn sends_openai_streaming_chat_completion_shape() {
         temperature: None,
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     };
 
     let events = collect_stream(&test_driver(&server, None), req)
@@ -213,6 +215,8 @@ async fn maps_streaming_usage_from_final_chunk() {
         input_tokens: Some(11),
         output_tokens: Some(7),
         total_tokens: Some(18),
+        source: Some(LlmUsageSource::ProviderReported),
+        ..Default::default()
     })));
 }
 
@@ -236,24 +240,22 @@ async fn maps_streaming_http_error_without_leaking_secret() {
     .await
     .unwrap_err();
 
-    let LlmError::Provider {
-        kind,
-        status,
-        body_excerpt,
-        ..
-    } = &err
-    else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
     assert_eq!(
-        *kind,
+        provider.kind,
         LlmFailureKind::RateLimited {
             retry_after_ms: Some(2_000),
         }
     );
-    assert_eq!(*status, Some(429));
-    assert!(!body_excerpt.as_ref().unwrap().contains("sk-test-secret"));
+    assert_eq!(provider.status, Some(429));
+    assert!(!provider
+        .body_excerpt
+        .as_ref()
+        .unwrap()
+        .contains("sk-test-secret"));
     assert!(!format!("{err:?}").contains("sk-test-secret"));
     assert!(!format!("{err}").contains("sk-test-secret"));
 }
@@ -274,15 +276,16 @@ async fn maps_malformed_streaming_chunk_to_schema_mismatch() {
         .await
         .unwrap_err();
 
-    let LlmError::Provider {
-        kind, body_excerpt, ..
-    } = &err
-    else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::SchemaMismatch);
-    assert!(!body_excerpt.as_ref().unwrap().contains("sk-test-secret"));
+    assert_eq!(provider.kind, LlmFailureKind::SchemaMismatch);
+    assert!(!provider
+        .body_excerpt
+        .as_ref()
+        .unwrap()
+        .contains("sk-test-secret"));
 }
 
 #[tokio::test]
@@ -300,11 +303,11 @@ async fn maps_stream_without_done_or_message_end_to_transient_error() {
         .await
         .unwrap_err();
 
-    let LlmError::Provider { kind, .. } = &err else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::Transient);
+    assert_eq!(provider.kind, LlmFailureKind::Transient);
 }
 
 #[tokio::test]
@@ -334,6 +337,8 @@ async fn emits_trailing_usage_before_message_end_on_openai_wire_order() {
                 input_tokens: Some(12),
                 output_tokens: Some(8),
                 total_tokens: Some(20),
+                source: Some(LlmUsageSource::ProviderReported),
+                ..Default::default()
             }),
             LlmStreamEvent::MessageEnd {
                 finish_reason: Some(LlmFinishReason::Stop),

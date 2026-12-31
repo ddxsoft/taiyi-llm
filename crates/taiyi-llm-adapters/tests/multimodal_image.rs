@@ -23,6 +23,7 @@ fn base_request(messages: Vec<LlmMessage>) -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     }
 }
 

@@ -133,18 +133,18 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
 
         let body: AnthropicMessageResponse =
             serde_json::from_str(&response_text).map_err(|err| {
-                taiyi_llm_core::LlmError::Provider {
-                    kind: taiyi_llm_core::LlmFailureKind::NonRetryable,
-                    provider_id: Some(self.config.provider_id.clone()),
-                    model: Some(self.config.model.clone()),
-                    status: Some(status),
-                    body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
+                taiyi_llm_core::LlmError::provider_with_source(
+                    taiyi_llm_core::LlmFailureKind::NonRetryable,
+                    Some(self.config.provider_id.clone()),
+                    Some(self.config.model.clone()),
+                    Some(status),
+                    Some(crate::error_classification::bounded_body_excerpt(
                         &response_text,
                         self.config.response_excerpt_chars,
                     )),
-                    retry_after_ms: None,
-                    source: Some(crate::sse::safe_json_error(err)),
-                }
+                    None,
+                    crate::sse::safe_json_error(err),
+                )
             })?;
 
         body.into_llm_response(
@@ -202,14 +202,32 @@ impl AnthropicDriver {
                 serde_json::Value::String(http_common::text_from_blocks(&system)),
             );
         }
-        if !req.tools.is_empty() {
+        let has_tools = !req.tools.is_empty();
+        if has_tools {
             object.insert(
                 "tools".to_string(),
                 serde_json::Value::Array(req.tools.into_iter().map(anthropic_tool).collect()),
             );
+            if let Some(tool_choice) = req.tool_choice {
+                object.insert(
+                    "tool_choice".to_string(),
+                    anthropic_tool_choice(tool_choice),
+                );
+            }
         }
         if let Some(temperature) = req.temperature {
             object.insert("temperature".to_string(), serde_json::json!(temperature));
+        }
+        if let Some(top_p) = req.top_p {
+            object.insert("top_p".to_string(), serde_json::json!(top_p));
+        }
+        if let Some(stop_sequences) = req.stop_sequences {
+            if !stop_sequences.is_empty() {
+                object.insert(
+                    "stop_sequences".to_string(),
+                    serde_json::json!(stop_sequences),
+                );
+            }
         }
         if stream {
             object.insert("stream".to_string(), serde_json::json!(true));
@@ -284,10 +302,14 @@ enum AnthropicContentBlock {
     },
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Default, Clone, Copy, serde::Deserialize)]
 struct AnthropicUsage {
     input_tokens: Option<u32>,
     output_tokens: Option<u32>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u32>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u32>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -310,7 +332,7 @@ enum AnthropicStreamEvent {
     #[serde(rename = "message_delta")]
     MessageDelta {
         delta: AnthropicStreamMessageDelta,
-        usage: Option<AnthropicStreamUsage>,
+        usage: Option<AnthropicUsage>,
     },
     #[serde(rename = "message_stop")]
     MessageStop,
@@ -322,18 +344,12 @@ enum AnthropicStreamEvent {
 
 #[derive(Debug, serde::Deserialize)]
 struct AnthropicStreamMessage {
-    usage: Option<AnthropicStreamUsage>,
+    usage: Option<AnthropicUsage>,
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct AnthropicStreamMessageDelta {
     stop_reason: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct AnthropicStreamUsage {
-    input_tokens: Option<u32>,
-    output_tokens: Option<u32>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -411,17 +427,7 @@ impl AnthropicMessageResponse {
                 content,
                 tool_calls,
             },
-            usage: self.usage.map(|usage| {
-                let total_tokens = match (usage.input_tokens, usage.output_tokens) {
-                    (Some(input), Some(output)) => Some(input + output),
-                    _ => None,
-                };
-                taiyi_llm_core::LlmUsage {
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    total_tokens,
-                }
-            }),
+            usage: self.usage.as_ref().map(normalize_anthropic_usage),
             finish_reason: self.stop_reason.map(anthropic_finish_reason),
             raw_provider_response: Some(taiyi_llm_core::RawProviderResponse {
                 provider_id,
@@ -454,15 +460,20 @@ fn validate_tool_input(
 
 fn validate_anthropic_request(req: &taiyi_llm_core::LlmRequest) -> Result<(), LlmError> {
     crate::sse::validate_request(req)?;
-    if matches!(
-        req.response_format,
-        Some(taiyi_llm_core::LlmResponseFormat::JsonObject)
-    ) {
+    if req.seed.is_some() {
         return Err(LlmError::unsupported(
-            "json_object response_format is not supported by the anthropic adapter",
+            "seed is not supported by the anthropic adapter",
         ));
     }
-    Ok(())
+    match &req.response_format {
+        None | Some(taiyi_llm_core::LlmResponseFormat::Text) => Ok(()),
+        Some(taiyi_llm_core::LlmResponseFormat::JsonObject) => Err(LlmError::unsupported(
+            "json_object response_format is not supported by the anthropic adapter",
+        )),
+        Some(taiyi_llm_core::LlmResponseFormat::JsonSchema { .. }) => Err(LlmError::unsupported(
+            "json_schema response_format is not supported by the anthropic adapter",
+        )),
+    }
 }
 
 fn anthropic_messages(
@@ -595,6 +606,18 @@ fn anthropic_tool(tool: taiyi_llm_core::LlmTool) -> serde_json::Value {
     })
 }
 
+fn anthropic_tool_choice(choice: taiyi_llm_core::LlmToolChoice) -> serde_json::Value {
+    match choice {
+        taiyi_llm_core::LlmToolChoice::Auto => serde_json::json!({ "type": "auto" }),
+        taiyi_llm_core::LlmToolChoice::None => serde_json::json!({ "type": "none" }),
+        taiyi_llm_core::LlmToolChoice::Required => serde_json::json!({ "type": "any" }),
+        taiyi_llm_core::LlmToolChoice::Tool { name } => serde_json::json!({
+            "type": "tool",
+            "name": name,
+        }),
+    }
+}
+
 fn anthropic_finish_reason(reason: String) -> taiyi_llm_core::LlmFinishReason {
     match reason.as_str() {
         "end_turn" | "stop_sequence" => taiyi_llm_core::LlmFinishReason::Stop,
@@ -609,6 +632,7 @@ struct AnthropicParser {
     started: bool,
     stopped: bool,
     finish: Option<taiyi_llm_core::LlmFinishReason>,
+    accumulated_usage: AnthropicUsage,
     tools: AnthropicStreamToolState,
 }
 impl crate::sse::Parser for AnthropicParser {
@@ -627,7 +651,10 @@ impl crate::sse::Parser for AnthropicParser {
                 self.started = true;
                 events.push(Ok(LlmStreamEvent::MessageStart));
                 if let Some(usage) = message.usage {
-                    events.push(Ok(LlmStreamEvent::Usage(anthropic_stream_usage(usage))));
+                    merge_anthropic_usage(&mut self.accumulated_usage, usage);
+                    events.push(Ok(LlmStreamEvent::Usage(normalize_anthropic_usage(
+                        &self.accumulated_usage,
+                    ))));
                 }
             }
             AnthropicStreamEvent::ContentBlockStart {
@@ -664,9 +691,14 @@ impl crate::sse::Parser for AnthropicParser {
             }
             AnthropicStreamEvent::MessageDelta { delta, usage } => {
                 if let Some(usage) = usage {
-                    events.push(Ok(LlmStreamEvent::Usage(anthropic_stream_usage(usage))));
+                    merge_anthropic_usage(&mut self.accumulated_usage, usage);
+                    events.push(Ok(LlmStreamEvent::Usage(normalize_anthropic_usage(
+                        &self.accumulated_usage,
+                    ))));
                 }
-                self.finish = delta.stop_reason.map(anthropic_finish_reason);
+                if let Some(stop_reason) = delta.stop_reason {
+                    self.finish = Some(anthropic_finish_reason(stop_reason));
+                }
             }
             AnthropicStreamEvent::MessageStop => {
                 if !self.started {
@@ -713,15 +745,44 @@ impl crate::sse::Parser for AnthropicParser {
     }
 }
 
-fn anthropic_stream_usage(usage: AnthropicStreamUsage) -> taiyi_llm_core::LlmUsage {
-    let total_tokens = match (usage.input_tokens, usage.output_tokens) {
-        (Some(input), Some(output)) => Some(input + output),
+fn merge_anthropic_usage(acc: &mut AnthropicUsage, delta: AnthropicUsage) {
+    if let Some(input) = delta.input_tokens {
+        acc.input_tokens = Some(input);
+    }
+    if let Some(output) = delta.output_tokens {
+        acc.output_tokens = Some(output);
+    }
+    if let Some(cache_read) = delta.cache_read_input_tokens {
+        acc.cache_read_input_tokens = Some(cache_read);
+    }
+    if let Some(cache_creation) = delta.cache_creation_input_tokens {
+        acc.cache_creation_input_tokens = Some(cache_creation);
+    }
+}
+
+fn normalize_anthropic_usage(usage: &AnthropicUsage) -> taiyi_llm_core::LlmUsage {
+    let has_any_input = usage.input_tokens.is_some()
+        || usage.cache_read_input_tokens.is_some()
+        || usage.cache_creation_input_tokens.is_some();
+    let input_tokens = has_any_input.then(|| {
+        usage
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_add(usage.cache_read_input_tokens.unwrap_or(0))
+            .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0))
+    });
+    let total_tokens = match (input_tokens, usage.output_tokens) {
+        (Some(input), Some(output)) => Some(input.saturating_add(output)),
         _ => None,
     };
     taiyi_llm_core::LlmUsage {
-        input_tokens: usage.input_tokens,
+        input_tokens,
         output_tokens: usage.output_tokens,
         total_tokens,
+        cached_input_tokens: usage.cache_read_input_tokens,
+        cache_creation_input_tokens: usage.cache_creation_input_tokens,
+        reasoning_tokens: None,
+        source: Some(taiyi_llm_core::LlmUsageSource::ProviderReported),
     }
 }
 

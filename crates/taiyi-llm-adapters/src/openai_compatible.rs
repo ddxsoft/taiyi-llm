@@ -145,7 +145,7 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
         &self,
         req: taiyi_llm_core::LlmRequest,
     ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
-        crate::sse::validate_request(&req)?;
+        validate_openai_request(&req)?;
         let timeout_ms = req
             .metadata
             .timeout_override_ms
@@ -175,18 +175,18 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
         .await?;
 
         let body: OpenAiChatResponse = serde_json::from_str(&response_text).map_err(|err| {
-            taiyi_llm_core::LlmError::Provider {
-                kind: taiyi_llm_core::LlmFailureKind::NonRetryable,
-                provider_id: Some(self.config.provider_id.clone()),
-                model: Some(self.config.model.clone()),
-                status: Some(status),
-                body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
+            taiyi_llm_core::LlmError::provider_with_source(
+                taiyi_llm_core::LlmFailureKind::NonRetryable,
+                Some(self.config.provider_id.clone()),
+                Some(self.config.model.clone()),
+                Some(status),
+                Some(crate::error_classification::bounded_body_excerpt(
                     &response_text,
                     self.config.response_excerpt_chars,
                 )),
-                retry_after_ms: None,
-                source: Some(crate::sse::safe_json_error(err)),
-            }
+                None,
+                crate::sse::safe_json_error(err),
+            )
         })?;
 
         body.into_llm_response(
@@ -320,26 +320,58 @@ impl OpenAiCompatibleDriver {
         });
 
         let object = body.as_object_mut().expect("request body is an object");
-        if !req.tools.is_empty() {
+        let has_tools = !req.tools.is_empty();
+        if has_tools {
             object.insert(
                 "tools".to_string(),
                 serde_json::Value::Array(req.tools.into_iter().map(openai_tool).collect()),
             );
+            if let Some(tool_choice) = req.tool_choice {
+                object.insert("tool_choice".to_string(), openai_tool_choice(tool_choice));
+            }
         }
         if let Some(temperature) = req.temperature {
             object.insert("temperature".to_string(), serde_json::json!(temperature));
         }
+        if let Some(top_p) = req.top_p {
+            object.insert("top_p".to_string(), serde_json::json!(top_p));
+        }
         if let Some(max_tokens) = req.max_tokens {
             object.insert("max_tokens".to_string(), serde_json::json!(max_tokens));
         }
-        if matches!(
-            req.response_format,
-            Some(taiyi_llm_core::LlmResponseFormat::JsonObject)
-        ) {
-            object.insert(
-                "response_format".to_string(),
-                serde_json::json!({ "type": "json_object" }),
-            );
+        if let Some(stop_sequences) = req.stop_sequences {
+            if !stop_sequences.is_empty() {
+                object.insert("stop".to_string(), serde_json::json!(stop_sequences));
+            }
+        }
+        if let Some(seed) = req.seed {
+            object.insert("seed".to_string(), serde_json::json!(seed));
+        }
+        match req.response_format {
+            None | Some(taiyi_llm_core::LlmResponseFormat::Text) => {}
+            Some(taiyi_llm_core::LlmResponseFormat::JsonObject) => {
+                object.insert(
+                    "response_format".to_string(),
+                    serde_json::json!({ "type": "json_object" }),
+                );
+            }
+            Some(taiyi_llm_core::LlmResponseFormat::JsonSchema {
+                name,
+                schema,
+                strict,
+            }) => {
+                object.insert(
+                    "response_format".to_string(),
+                    serde_json::json!({
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": name,
+                            "schema": schema,
+                            "strict": strict,
+                        }
+                    }),
+                );
+            }
         }
         if stream {
             object.insert("stream".to_string(), serde_json::json!(true));
@@ -359,7 +391,7 @@ impl OpenAiCompatibleDriver {
         self,
         req: taiyi_llm_core::LlmRequest,
     ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
-        if let Err(err) = crate::sse::validate_request(&req) {
+        if let Err(err) = validate_openai_request(&req) {
             return Box::pin(stream::once(async move { Err(err) }));
         }
         let timeout_ms = req
@@ -432,10 +464,26 @@ struct OpenAiResponseFunctionCall {
 }
 
 #[derive(Debug, serde::Deserialize)]
+struct OpenAiPromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OpenAiCompletionTokensDetails {
+    #[serde(default)]
+    reasoning_tokens: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
 struct OpenAiUsage {
     prompt_tokens: Option<u32>,
     completion_tokens: Option<u32>,
     total_tokens: Option<u32>,
+    #[serde(default)]
+    prompt_tokens_details: Option<OpenAiPromptTokensDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<OpenAiCompletionTokensDetails>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -545,11 +593,7 @@ impl OpenAiChatResponse {
                 content,
                 tool_calls,
             },
-            usage: self.usage.map(|usage| taiyi_llm_core::LlmUsage {
-                input_tokens: usage.prompt_tokens,
-                output_tokens: usage.completion_tokens,
-                total_tokens: usage.total_tokens,
-            }),
+            usage: self.usage.map(openai_usage),
             finish_reason,
             raw_provider_response: Some(taiyi_llm_core::RawProviderResponse {
                 provider_id,
@@ -596,6 +640,46 @@ fn openai_tool(tool: taiyi_llm_core::LlmTool) -> serde_json::Value {
             "parameters": tool.parameters.schema,
         },
     })
+}
+
+fn validate_openai_request(req: &taiyi_llm_core::LlmRequest) -> Result<(), LlmError> {
+    crate::sse::validate_request(req)?;
+    if let Some(seed) = req.seed {
+        if seed > i64::MAX as u64 {
+            return Err(LlmError::unsupported(
+                "seed must be <= i64::MAX for openai-compatible endpoints",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn openai_tool_choice(choice: taiyi_llm_core::LlmToolChoice) -> serde_json::Value {
+    match choice {
+        taiyi_llm_core::LlmToolChoice::Auto => serde_json::json!("auto"),
+        taiyi_llm_core::LlmToolChoice::None => serde_json::json!("none"),
+        taiyi_llm_core::LlmToolChoice::Required => serde_json::json!("required"),
+        taiyi_llm_core::LlmToolChoice::Tool { name } => serde_json::json!({
+            "type": "function",
+            "function": { "name": name },
+        }),
+    }
+}
+
+fn openai_usage(usage: OpenAiUsage) -> taiyi_llm_core::LlmUsage {
+    taiyi_llm_core::LlmUsage {
+        input_tokens: usage.prompt_tokens,
+        output_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+        cached_input_tokens: usage
+            .prompt_tokens_details
+            .and_then(|details| details.cached_tokens),
+        cache_creation_input_tokens: None,
+        reasoning_tokens: usage
+            .completion_tokens_details
+            .and_then(|details| details.reasoning_tokens),
+        source: Some(taiyi_llm_core::LlmUsageSource::ProviderReported),
+    }
 }
 
 fn openai_finish_reason(reason: String) -> taiyi_llm_core::LlmFinishReason {
@@ -646,11 +730,7 @@ impl crate::sse::Parser for OpenAiParser {
             events.push(Ok(LlmStreamEvent::MessageStart));
         }
         if let Some(usage) = chunk.usage {
-            events.push(Ok(LlmStreamEvent::Usage(taiyi_llm_core::LlmUsage {
-                input_tokens: usage.prompt_tokens,
-                output_tokens: usage.completion_tokens,
-                total_tokens: usage.total_tokens,
-            })));
+            events.push(Ok(LlmStreamEvent::Usage(openai_usage(usage))));
         }
 
         for choice in chunk.choices {

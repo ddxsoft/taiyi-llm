@@ -119,6 +119,7 @@ fn empty_request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -249,10 +250,7 @@ async fn stream_does_not_fallback_after_text_delta() {
     );
     assert!(matches!(
         &events[2],
-        Err(LlmError::Provider {
-            kind: LlmFailureKind::Transient,
-            ..
-        })
+        Err(LlmError::Provider(provider)) if provider.kind == LlmFailureKind::Transient
     ));
 }
 
@@ -295,10 +293,7 @@ async fn stream_does_not_fallback_during_tool_arguments_delta() {
     assert_eq!(events.len(), 4);
     assert!(matches!(
         &events[3],
-        Err(LlmError::Provider {
-            kind: LlmFailureKind::SchemaMismatch,
-            ..
-        })
+        Err(LlmError::Provider(provider)) if provider.kind == LlmFailureKind::SchemaMismatch
     ));
 }
 
@@ -374,6 +369,7 @@ async fn v043_non_text_events_prevent_retry_after_replay() {
             input_tokens: None,
             output_tokens: None,
             total_tokens: None,
+            ..Default::default()
         }),
     ] {
         let sink = Arc::new(RecordingFallbackEventSink::default());

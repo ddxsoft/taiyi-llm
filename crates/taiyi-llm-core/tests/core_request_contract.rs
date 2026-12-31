@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use taiyi_llm_core::{LlmContentBlock, LlmImageSource, LlmMessage, LlmRequest, LlmRequestMetadata};
+use taiyi_llm_core::{
+    LlmContentBlock, LlmImageSource, LlmMessage, LlmRequest, LlmRequestMetadata, LlmResponseFormat,
+    LlmToolChoice,
+};
 
 #[test]
 fn v044_metadata_preserves_old_json_and_roundtrips_total_timeout() {
@@ -30,6 +33,7 @@ fn request_uses_top_level_system_prompt_only() {
         temperature: Some(0.2),
         max_tokens: Some(1024),
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     };
 
     assert!(req.system.is_some());
@@ -61,6 +65,7 @@ fn request_metadata_supports_timeout_and_tags() {
         total_timeout_ms: None,
         cancellation: None,
         tags,
+        ..Default::default()
     };
 
     assert_eq!(metadata.timeout_override_ms, Some(45_000));
@@ -92,4 +97,94 @@ fn image_content_supports_bytes_and_url_sources() {
             ..
         }
     ));
+}
+
+#[test]
+fn v050_request_and_metadata_preserve_v048_json_and_roundtrip_new_fields() {
+    let old_req = serde_json::json!({
+        "messages": [],
+        "system": null,
+        "tools": [],
+        "response_format": null,
+        "temperature": null,
+        "max_tokens": null,
+        "metadata": {
+            "request_id": null,
+            "route_id": null,
+            "timeout_override_ms": null,
+            "cancellation": null,
+            "tags": {}
+        }
+    });
+    let restored: LlmRequest = serde_json::from_value(old_req.clone()).unwrap();
+    assert_eq!(restored.tool_choice, None);
+    assert_eq!(restored.top_p, None);
+    assert_eq!(restored.stop_sequences, None);
+    assert_eq!(restored.seed, None);
+    assert_eq!(restored.metadata.execution_id, None);
+    assert_eq!(restored.metadata.parent_execution_id, None);
+    assert_eq!(serde_json::to_value(&restored).unwrap(), old_req);
+
+    let built = LlmRequest::new(vec![LlmMessage::User {
+        content: vec![LlmContentBlock::Text("decide".to_string())],
+    }])
+    .with_tool_choice(LlmToolChoice::Tool {
+        name: "emit_decision".to_string(),
+    })
+    .with_response_format(LlmResponseFormat::JsonSchema {
+        name: "decision_v1".to_string(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" } },
+            "required": ["action"]
+        }),
+        strict: true,
+    })
+    .with_temperature(0.1)
+    .with_top_p(0.9)
+    .with_max_tokens(256)
+    .with_stop_sequences(vec!["</decision>".to_string()])
+    .with_seed(42)
+    .with_metadata(LlmRequestMetadata {
+        request_id: Some("req-42".to_string()),
+        execution_id: Some("exec-1".to_string()),
+        parent_execution_id: Some("exec-0".to_string()),
+        ..Default::default()
+    });
+
+    let serialized = serde_json::to_value(&built).unwrap();
+    let roundtripped: LlmRequest = serde_json::from_value(serialized).unwrap();
+    assert_eq!(roundtripped, built);
+
+    // JsonSchema defaults `strict` to false when omitted in JSON.
+    let schema_without_strict: LlmResponseFormat = serde_json::from_value(serde_json::json!({
+        "JsonSchema": {
+            "name": "plan_v1",
+            "schema": { "type": "object" }
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        schema_without_strict,
+        LlmResponseFormat::JsonSchema {
+            name: "plan_v1".to_string(),
+            schema: serde_json::json!({ "type": "object" }),
+            strict: false,
+        }
+    );
+
+    // Exact snake_case JSON representation for all LlmToolChoice variants.
+    assert_eq!(serde_json::to_value(LlmToolChoice::Auto).unwrap(), "auto");
+    assert_eq!(serde_json::to_value(LlmToolChoice::None).unwrap(), "none");
+    assert_eq!(
+        serde_json::to_value(LlmToolChoice::Required).unwrap(),
+        "required"
+    );
+    assert_eq!(
+        serde_json::to_value(LlmToolChoice::Tool {
+            name: "search".to_string(),
+        })
+        .unwrap(),
+        serde_json::json!({ "tool": { "name": "search" } })
+    );
 }

@@ -101,6 +101,7 @@ fn request(total_timeout_ms: Option<u64>) -> LlmRequest {
             timeout_override_ms: Some(2_000),
             ..Default::default()
         },
+        ..Default::default()
     }
 }
 type Calls = Arc<Mutex<Vec<(String, Option<CredentialRef>)>>>;
@@ -445,6 +446,7 @@ async fn v044_stream_deadline_before_and_after_visible_events() {
             input_tokens: None,
             output_tokens: None,
             total_tokens: None,
+            ..Default::default()
         })),
         Some(LlmStreamEvent::TextDelta("partial".into())),
         Some(LlmStreamEvent::ThinkingDelta("partial".into())),

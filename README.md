@@ -9,11 +9,13 @@
 
 | Crate | 说明 |
 | --- | --- |
-| `taiyi-llm-core` | `LlmDriver`、`LlmRequest`/`LlmResponse`、`LlmError`、stream 事件 |
+| `taiyi-llm-core` | `LlmDriver`、`LlmRequest`/`LlmResponse`、`LlmError`（`Box<LlmProviderError>`）、stream 事件 |
 | `taiyi-llm-adapters` | OpenAI-compatible、Anthropic、Static 等 wire 映射 |
-| `taiyi-llm-reliable` | `ReliableLlmDriver`、凭证轮换、fallback、suppress |
-| `taiyi-llm-config` | runtime 路由/能力/fallback 配置类型 |
-| `taiyi-llm-catalog` | 模型目录、能力校验、成本估算和确定性路由排序 |
+| `taiyi-llm-observe` | 统一执行事件契约 `ExecutionEvent` v1、强制有界脱敏与非阻塞 Sink |
+| `taiyi-llm-reliable` | `ReliableLlmDriver`、凭证轮换、fallback、suppress、全链路观测接入 |
+| `taiyi-llm-config` | runtime 路由/能力/fallback 配置类型与 `serde_yaml_ng` YAML 解析 |
+| `taiyi-llm-catalog` | 模型目录、细分能力校验、非重叠拆分成本估算、`CatalogCostEstimator` 和确定性路由排序 |
+| `taiyi-llm-eval` | 离线评测数据集、确定性 Scorer、`EvalRunner`、`ReplayAnalyzer` 与 Wilson 95% CI 对比报告 |
 
 ## 宿主如何接入
 
@@ -31,16 +33,18 @@
 ## 开发与验证
 
 ```powershell
-cargo test --workspace --all-features --locked
-cargo clippy --workspace --all-targets --all-features -- -D warnings -A clippy::result_large_err
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+cargo check -p taiyi-llm-observe --no-default-features --locked
+cargo test -p taiyi-llm-observe --no-default-features --locked
 ```
 
 变更历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 版本
 
-当前五个 workspace 包版本统一为 `0.4.8`（前序正式发布为 [`v0.4.7`](https://github.com/ddxsoft/taiyi-llm/releases/tag/v0.4.7)）。`v0.4.8` 交付共享 HTTP 连接池、逐 chunk 流式空闲超时、OpenAI-compatible 兼容与推理输出、双适配器多模态图片输入、指数抖动退避、半开单探针恢复及配置同步，见 [v0.4.8 设计方案](docs/architecture/v0.4.8/2026-12-31-taiyi-llm-v0.4.8-design.md) 与 [开发里程碑](docs/architecture/v0.4.8/2026-12-31-taiyi-llm-v0.4.8-development-milestones.md)。用法见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
+当前七个 workspace 包版本统一为 `0.5.0`（前序正式发布为 [`v0.4.8`](https://github.com/ddxsoft/taiyi-llm/releases/tag/v0.4.8)）。`v0.5.0` 交付 `core` 契约演进与 `LlmError` 瘦身（零 `clippy::result_large_err` 豁免）、双适配器结构化输出/采样与 Anthropic 流式 usage 合并、`catalog` 细分定价与新能力、`serde_yaml_ng` 替换 `serde_yaml 0.9`、全新 `taiyi-llm-observe` 执行观测基座、`reliable` 全生命周期观测与流取消 1:1 终局追踪，以及全新 `taiyi-llm-eval` 离线评测与回放基座，见 [v0.5.0 设计方案](docs/architecture/v0.5.0/2026-12-31-taiyi-llm-v0.5.0-design.md)、[开发里程碑](docs/architecture/v0.5.0/2026-12-31-taiyi-llm-v0.5.0-development-milestones.md) 与 [v0.5.0 发布说明](docs/architecture/v0.5.0/2026-12-31-v0.5.0-release-notes.md)。用法见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
 
 ## 运行行为
 
@@ -61,7 +65,10 @@ cargo fmt --all -- --check
 - 成本排序要求已计价候选使用同一币种（允许 `0` 微单位定价以支持本地/免费模型）；关闭成本排序时保持调用者顺序。
 - HTTP 适配器支持通过 `SharedHttpClient` + `with_http_client(...)` 跨调用/凭证轮换复用连接池，并可通过 `with_stream_idle_timeout_ms(...)` 为 SSE 流设置逐 chunk 空闲超时（不误杀健康长流）。
 - `ReliableLlmDriverBuilder` 支持可选 `.backoff_strategy(BackoffStrategy::ExponentialWithJitter { .. })` 与 `.half_open_probe(true)` 单探针恢复，默认均关闭以保持完全向后兼容。
-- 当前 HTTP 适配器支持文本、工具调用（Anthropic 自动合并连续 `Tool` 消息为单条 `user` `tool_result` 消息）、思考输出（OpenAI-compatible `reasoning_content`/`reasoning` 与 Anthropic `thinking` 块）以及 `User`（及 Anthropic `Tool`）合法图片输入（受 `ImageInputPolicy` MIME 白名单、URL 协议与字节上限约束；`system` 图、非法 MIME、`file://` 与 Anthropic `JsonObject` 均显式返回 `Unsupported`）。Ollama 专用适配器留待后续版本。
+- 当前 HTTP 适配器支持文本、工具调用（Anthropic 自动合并连续 `Tool` 消息为单条 `user` `tool_result` 消息）、思考输出（OpenAI-compatible `reasoning_content`/`reasoning` 与 Anthropic `thinking` 块）以及 `User`（及 Anthropic `Tool`）合法图片输入（受 `ImageInputPolicy` MIME 白名单、URL 协议与字节上限约束；`system` 图、非法 MIME、`file://` 与 Anthropic `JsonObject`/`JsonSchema`/`seed` 均显式返回 `Unsupported`）。原生 Google Gemini、OpenAI Responses API 与 Ollama 专用适配器留待 `v0.5.x`。
+- **执行观测（`taiyi-llm-observe` + `reliable`）**：默认关闭、零开销；通过 `ReliableLlmDriverBuilder::execution_observer(...)`、`.observer_mode(ObserverMode::{BestEffort, RequiredAudit})`、`.advisory_cost_estimator(...)`（如 `taiyi_llm_catalog::CatalogCostEstimator`）与 `.execution_policy_metadata(...)` 显式开启。`ExecutionEvent` v1 经统一有界与秘密脱敏 sanitizer 净化（不采集 prompt/response 正文），`BoundedChannelEventSink` 以同步 `try_send` 非阻塞投递并精确计数丢弃；流消费者中途 `drop` 会通过 RAII guard 确定性补发 `AttemptCancelled` + `ExecutionCompleted { outcome: Cancelled }`，保证 `1 ExecutionStarted : 1 ExecutionCompleted`。关闭 `tracing` 默认 feature 时 `taiyi-llm-observe` 零 `tracing` 依赖。
+- **离线评测与回放（`taiyi-llm-eval`）**：提供版本化 `EvalDataset` 校验、确定性 Scorer（`ExactMatchScorer`、`JsonSchemaScorer`、`ToolCallScorer`（精确二分图匹配）、`ExpectationDispatchScorer`、`CompositeScorer`）、受控并发与成本预算护栏的 `EvalRunner`，以及消费脱敏 JSONL 的 `ReplayAnalyzer`（Wilson 95% 置信区间、精确分位数与 Markdown/JSON 对比表）。
+- **YAML 解析（`taiyi-llm-config`）**：`yaml` feature 已由已停维的 `serde_yaml 0.9` 切换为 `serde_yaml_ng 0.10`，并移除旧 `parse_runtime_config_yaml`；请使用不回显原始配置值与底层错误类型的 `parse_runtime_config_yaml_checked`。
 
 ## 许可证
 

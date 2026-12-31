@@ -15,8 +15,8 @@ pub use capability::{
     UnsupportedCapabilityReason,
 };
 pub use cost::{
-    estimate_model_cost, CatalogCostEstimationError, CostEstimate, CostEstimationError, ModelCost,
-    TokenPrice, TokenPriceUnit,
+    estimate_model_cost, CatalogCostEstimationError, CatalogCostEstimator, CostEstimate,
+    CostEstimationError, ModelCost, TokenPrice, TokenPriceUnit,
 };
 pub use error::CatalogError;
 pub use loader::{

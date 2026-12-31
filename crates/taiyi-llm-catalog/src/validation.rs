@@ -50,16 +50,40 @@ pub fn validate_model_catalog(catalog: &ModelCatalog) -> Result<(), CatalogError
                 }
                 validate_token_price("cost.input_token_price", cost.input_token_price.as_ref())?;
                 validate_token_price("cost.output_token_price", cost.output_token_price.as_ref())?;
-                if let (Some(input), Some(output)) =
-                    (&cost.input_token_price, &cost.output_token_price)
+                validate_token_price(
+                    "cost.cached_input_token_price",
+                    cost.cached_input_token_price.as_ref(),
+                )?;
+                validate_token_price(
+                    "cost.cache_creation_input_token_price",
+                    cost.cache_creation_input_token_price.as_ref(),
+                )?;
+                validate_token_price(
+                    "cost.reasoning_token_price",
+                    cost.reasoning_token_price.as_ref(),
+                )?;
+                let mut baseline_currency: Option<&str> = None;
+                for price in [
+                    cost.input_token_price.as_ref(),
+                    cost.output_token_price.as_ref(),
+                    cost.cached_input_token_price.as_ref(),
+                    cost.cache_creation_input_token_price.as_ref(),
+                    cost.reasoning_token_price.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
                 {
-                    if input.currency != output.currency {
-                        return Err(CatalogError::MixedCostCurrency {
-                            provider_id: provider.provider_id.clone(),
-                            model_id: model.model_id.clone(),
-                            input_currency: input.currency.clone(),
-                            output_currency: output.currency.clone(),
-                        });
+                    match baseline_currency {
+                        None => baseline_currency = Some(price.currency.as_str()),
+                        Some(expected) if expected != price.currency => {
+                            return Err(CatalogError::MixedCostCurrency {
+                                provider_id: provider.provider_id.clone(),
+                                model_id: model.model_id.clone(),
+                                input_currency: expected.to_string(),
+                                output_currency: price.currency.clone(),
+                            });
+                        }
+                        _ => {}
                     }
                 }
             }

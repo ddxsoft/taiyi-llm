@@ -22,6 +22,12 @@ pub struct ModelCapabilities {
     #[serde(default)]
     pub supports_json_mode: bool,
     #[serde(default)]
+    pub supports_structured_outputs: bool,
+    #[serde(default)]
+    pub supports_reasoning: bool,
+    #[serde(default)]
+    pub supports_prompt_caching: bool,
+    #[serde(default)]
     pub supports_vision: bool,
     #[serde(default)]
     pub supports_image_input: bool,

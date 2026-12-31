@@ -6,13 +6,14 @@ pub mod response;
 pub mod stream;
 pub mod tool;
 
-pub use error::{LlmError, LlmFailureKind};
+pub use error::{LlmError, LlmFailureKind, LlmProviderError};
 pub use request::{
     LlmCancellation, LlmContentBlock, LlmImageSource, LlmMessage, LlmRequest, LlmRequestMetadata,
-    LlmResponseFormat,
+    LlmResponseFormat, LlmToolChoice,
 };
 pub use response::{
-    LlmAssistantMessage, LlmFinishReason, LlmResponse, LlmUsage, RawProviderResponse,
+    LlmAssistantMessage, LlmFinishReason, LlmResponse, LlmUsage, LlmUsageSource,
+    RawProviderResponse,
 };
 pub use stream::{LlmDriver, LlmStreamEvent};
 pub use tool::{LlmTool, LlmToolCall, LlmToolParameterSchema};

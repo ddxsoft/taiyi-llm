@@ -299,3 +299,37 @@ fn catalog_capability_validation_preserves_unknown_model_error() {
             if provider_id == "openai" && model_id == "missing"
     ));
 }
+
+#[test]
+fn validates_v050_structured_outputs_reasoning_and_prompt_caching_capabilities() {
+    let mut model = openai_model();
+    assert!(!model.capabilities.supports_structured_outputs);
+    assert!(!model.capabilities.supports_reasoning);
+    assert!(!model.capabilities.supports_prompt_caching);
+
+    let req = CapabilityRequirement {
+        needs_structured_outputs: true,
+        needs_reasoning: true,
+        needs_prompt_caching: true,
+        ..Default::default()
+    };
+    let rejected = validate_model_capabilities(&model, &req);
+    assert_eq!(
+        rejected,
+        CapabilityValidation::Unsupported {
+            reasons: vec![
+                UnsupportedCapabilityReason::StructuredOutputsUnsupported,
+                UnsupportedCapabilityReason::ReasoningUnsupported,
+                UnsupportedCapabilityReason::PromptCachingUnsupported,
+            ]
+        }
+    );
+
+    model.capabilities.supports_structured_outputs = true;
+    model.capabilities.supports_reasoning = true;
+    model.capabilities.supports_prompt_caching = true;
+    assert_eq!(
+        validate_model_capabilities(&model, &req),
+        CapabilityValidation::Supported
+    );
+}

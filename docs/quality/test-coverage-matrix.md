@@ -1,7 +1,22 @@
 # Taiyi LLM Test Coverage Matrix
 
 > 更新：2026-12-31
-> 当前版本：`v0.4.8` 已实现（工作区 **308 通过、0 失败、0 忽略**）；下方旧版本条目为历史证据。
+> 当前版本：`v0.5.0` 候选就绪（工作区 **376 通过、0 失败、0 忽略**，`taiyi-llm-observe --no-default-features` **11 通过**）；下方旧版本条目为历史证据。
+
+## v0.5.0 回归覆盖
+
+| 能力 | 验证 | 结果 |
+| --- | --- | --- |
+| `LlmError::Provider(Box<LlmProviderError>)` 与 `core` 契约演进 | core `core_error_contract`、`core_request_contract`、`core_response_contract`、`core_stream_contract`、`public_api_smoke`（`size_of::<LlmError>() <= 40`、1 跳 `source()`、旧 JSON 兼容） | 通过 |
+| 双适配器结构化输出/采样与 Anthropic 流式 usage 合并 | adapters `structured_output_and_sampling`、`openai_compatible_streaming`、`anthropic_streaming`（缓存 token 归一化、`stop_reason: null` 保护、`seed <= i64::MAX`） | 通过 |
+| `catalog` 细分定价、新能力与 `CatalogCostEstimator` | catalog `cost_estimation`、`capability_validation`、`route_selection`（`u128` 拆分计价、5 项价格币种一致性、0 价与饱和边界） | 通过 |
+| `config` 切换 `serde_yaml_ng 0.10` | config `runtime_config_yaml`（移除 `parse_runtime_config_yaml`、错误仅报行列号不回显敏感值） | 通过 |
+| `taiyi-llm-observe` 契约、脱敏、有界与无 `tracing` 构建 | observe `event_contract_and_jsonl`、`secret_and_bounding_invariants`、`sinks_and_modes`（`--all-features` 12 通过 / `--no-default-features` 11 通过） | 通过 |
+| `reliable` 全生命周期观测与流取消 1:1 终局追踪 | reliable `execution_observability`（14 项暂停时钟测试：11 种事件、准入/超时/冷却/半开/drop 取消、`RequiredAudit`、零开销） | 通过 |
+| `taiyi-llm-eval` 数据集、Scorer、`EvalRunner`、`ReplayAnalyzer` | eval `dataset_and_scorers`、`report_and_replay`、`benchmark_end_to_end`（Kuhn 二分图匹配、Wilson 95% CI、精确分位数、预算熔断、回放 100% 一致） | 通过 |
+| 双宿主风格 `wiremock` 端到端闭环验证 | eval `host_style_bridge_verification`（JSON Schema 决策 + `BoundedChannelEventSink` + 成本回放；Anthropic SSE 缓存归一化 + 流取消 + 成本路由对比） | 通过 |
+
+工作区 **376 通过、0 失败、0 忽略**（core 22、adapters 98、observe 12、reliable 116、config 49、catalog 59、eval 20），`taiyi-llm-observe --no-default-features` **11 通过**；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`（零豁免）与 `crates/*/src/*.rs` 宿主边界扫描（0 命中）全通过。
 
 ## v0.4.8 回归覆盖
 

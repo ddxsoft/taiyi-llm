@@ -2,6 +2,7 @@ use taiyi_llm_adapters::{OpenAiCompatibleDriver, OpenAiCompatibleDriverConfig};
 use taiyi_llm_core::{
     LlmContentBlock, LlmDriver, LlmError, LlmFailureKind, LlmFinishReason, LlmMessage, LlmRequest,
     LlmRequestMetadata, LlmResponseFormat, LlmTool, LlmToolCall, LlmToolParameterSchema, LlmUsage,
+    LlmUsageSource,
 };
 use wiremock::{
     matchers::{body_json, method, path},
@@ -63,6 +64,7 @@ async fn sends_openai_chat_completion_shape_with_system_tools_and_null_assistant
         temperature: Some(0.1),
         max_tokens: Some(128),
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     };
 
     let response = driver.complete(req).await.unwrap();
@@ -321,6 +323,8 @@ async fn maps_openai_usage_tokens_to_llm_usage() {
             input_tokens: Some(11),
             output_tokens: Some(7),
             total_tokens: Some(18),
+            source: Some(LlmUsageSource::ProviderReported),
+            ..Default::default()
         }
     );
 }
@@ -392,24 +396,22 @@ async fn maps_openai_http_error_without_leaking_secret() {
     let driver = test_driver(&server, Some("sk-test-secret"));
     let err = driver.complete(empty_request()).await.unwrap_err();
 
-    let LlmError::Provider {
-        kind,
-        status,
-        body_excerpt,
-        ..
-    } = &err
-    else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
     assert_eq!(
-        *kind,
+        provider.kind,
         LlmFailureKind::RateLimited {
             retry_after_ms: Some(2_000),
         }
     );
-    assert_eq!(*status, Some(429));
-    assert!(!body_excerpt.as_ref().unwrap().contains("sk-test-secret"));
+    assert_eq!(provider.status, Some(429));
+    assert!(!provider
+        .body_excerpt
+        .as_ref()
+        .unwrap()
+        .contains("sk-test-secret"));
     assert!(!format!("{err:?}").contains("sk-test-secret"));
     assert!(!format!("{err}").contains("sk-test-secret"));
 }
@@ -426,15 +428,7 @@ fn test_driver(server: &MockServer, api_key: Option<&str>) -> OpenAiCompatibleDr
 }
 
 fn empty_request() -> LlmRequest {
-    LlmRequest {
-        system: None,
-        messages: Vec::new(),
-        tools: Vec::new(),
-        response_format: None,
-        temperature: None,
-        max_tokens: None,
-        metadata: LlmRequestMetadata::default(),
-    }
+    LlmRequest::default()
 }
 
 async fn complete_with_finish_reason(reason: Option<&str>) -> Option<LlmFinishReason> {
@@ -478,6 +472,7 @@ fn json_decision_request() -> LlmRequest {
         temperature: Some(0.0),
         max_tokens: Some(512),
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     }
 }
 
@@ -503,6 +498,7 @@ fn assistant_tool_call_replay_request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     }
 }
 

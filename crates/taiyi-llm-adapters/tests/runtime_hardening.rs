@@ -17,6 +17,7 @@ fn request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: Default::default(),
+        ..Default::default()
     }
 }
 fn driver(anthropic: bool, url: String, timeout: u64) -> Box<dyn LlmDriver> {
@@ -194,10 +195,7 @@ async fn truncated_and_malformed_known_events_fail() {
             .await;
         assert!(matches!(
             events.last(),
-            Some(Err(LlmError::Provider {
-                kind: LlmFailureKind::Transient,
-                ..
-            }))
+            Some(Err(LlmError::Provider(provider))) if provider.kind == LlmFailureKind::Transient
         ));
     }
     let (url, _) = server(
@@ -208,10 +206,7 @@ async fn truncated_and_malformed_known_events_fail() {
     let events: Vec<_> = driver(true, url, 5000).stream(request()).collect().await;
     assert!(events.iter().any(|e| matches!(
         e,
-        Err(LlmError::Provider {
-            kind: LlmFailureKind::SchemaMismatch,
-            ..
-        })
+        Err(LlmError::Provider(provider)) if provider.kind == LlmFailureKind::SchemaMismatch
     )));
 }
 
@@ -330,10 +325,7 @@ async fn stream_idle_timeout_allows_long_active_stream_and_aborts_stalled_stream
     let events: Vec<_> = d.stream(request()).collect().await;
     assert!(matches!(
         events.last(),
-        Some(Err(LlmError::Provider {
-            kind: LlmFailureKind::Transient,
-            ..
-        }))
+        Some(Err(LlmError::Provider(provider))) if provider.kind == LlmFailureKind::Transient
     ));
 
     // 2. Active stream sends chunks every 110ms for ~440ms total (> header timeout_ms=300, < idle=500) -> succeeds!
@@ -435,11 +427,8 @@ async fn stream_idle_timeout_allows_long_active_stream_and_aborts_stalled_stream
             .expect("non-2xx error body hung indefinitely");
     assert!(matches!(
         events.as_slice(),
-        [Err(LlmError::Provider {
-            kind: LlmFailureKind::Transient,
-            status: Some(503),
-            ..
-        })]
+        [Err(LlmError::Provider(provider))]
+            if provider.kind == LlmFailureKind::Transient && provider.status == Some(503)
     ));
 }
 
@@ -539,10 +528,7 @@ async fn malformed_tool_arguments_and_error_sources_are_safe() {
     }))).mount(&server).await;
     assert!(matches!(
         driver(false, server.uri(), 1000).complete(request()).await,
-        Err(LlmError::Provider {
-            kind: LlmFailureKind::SchemaMismatch,
-            ..
-        })
+        Err(LlmError::Provider(provider)) if provider.kind == LlmFailureKind::SchemaMismatch
     ));
     for anthropic in [false, true] {
         let server = MockServer::start().await;

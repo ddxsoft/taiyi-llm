@@ -19,6 +19,7 @@ fn request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: Default::default(),
+        ..Default::default()
     }
 }
 fn response() -> LlmResponse {
@@ -687,13 +688,9 @@ async fn v043_retry_after_without_fallback_returns_original_error() {
             let result = run_request(&driver, streaming).await;
             assert!(matches!(
                 result,
-                Err(LlmError::Provider {
-                    kind: LlmFailureKind::RateLimited {
-                        retry_after_ms: Some(60_000)
-                    },
-                    retry_after_ms: Some(10),
-                    ..
-                })
+                Err(LlmError::Provider(provider))
+                    if provider.kind == LlmFailureKind::RateLimited { retry_after_ms: Some(60_000) }
+                        && provider.retry_after_ms == Some(10)
             ));
             assert_eq!(log.lock().unwrap().len(), 1);
             assert!(!registry.is_suppressed("p").await);

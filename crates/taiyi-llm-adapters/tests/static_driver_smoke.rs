@@ -12,6 +12,7 @@ fn empty_request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     }
 }
 
@@ -50,10 +51,7 @@ async fn returns_deterministic_error_fixture() {
 
     assert!(matches!(
         err,
-        LlmError::Provider {
-            kind: LlmFailureKind::ProviderOverloaded,
-            ..
-        }
+        LlmError::Provider(provider) if provider.kind == LlmFailureKind::ProviderOverloaded
     ));
 }
 

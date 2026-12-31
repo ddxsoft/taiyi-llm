@@ -3,6 +3,7 @@
 mod admission;
 mod cooldown;
 mod deadline;
+mod observe;
 
 pub mod credential;
 pub mod events;

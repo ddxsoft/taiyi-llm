@@ -26,6 +26,7 @@ fn mixed_currency_cost_ordering_is_rejected_but_explicit_order_is_preserved() {
             input_tokens: Some(1000),
             output_tokens: Some(1000),
             total_tokens: Some(2000),
+            ..Default::default()
         }),
         order_by_estimated_cost: false,
     };
@@ -156,6 +157,7 @@ fn orders_supported_routes_by_estimated_total_cost_when_requested() {
             input_tokens: Some(1_000_000),
             output_tokens: Some(1_000_000),
             total_tokens: Some(2_000_000),
+            ..Default::default()
         }),
         order_by_estimated_cost: true,
     };
@@ -195,6 +197,7 @@ fn keeps_supported_route_without_price_metadata_when_cost_ordering_is_enabled() 
             input_tokens: Some(1000),
             output_tokens: Some(1000),
             total_tokens: Some(2000),
+            ..Default::default()
         }),
         order_by_estimated_cost: true,
     };
@@ -205,4 +208,121 @@ fn keeps_supported_route_without_price_metadata_when_cost_ordering_is_enabled() 
     assert_eq!(selection.supported[0].route.route_id, "local");
     assert!(selection.supported[0].estimated_cost.is_none());
     assert!(selection.rejected.is_empty());
+}
+
+#[test]
+fn filters_v050_capabilities_and_orders_routes_by_cached_and_reasoning_breakdown_cost() {
+    let mut catalog = parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+    // Clone base model into three variants:
+    // - m_no_cap: missing structured_outputs/reasoning/prompt_caching -> rejected
+    // - m_high_base_cheap_cache: higher base input price (2M), very cheap cached read (100k) -> cheaper with 90% cache hit
+    // - m_low_base_no_cache_discount: lower base input price (1M), no cache discount -> more expensive with 90% cache hit
+    let base = catalog.providers[0].models[0].clone();
+
+    let mut m_no_cap = base.clone();
+    m_no_cap.model_id = "m-no-cap".to_string();
+
+    let mut m_high_base_cheap_cache = base.clone();
+    m_high_base_cheap_cache.model_id = "m-cheap-cache".to_string();
+    m_high_base_cheap_cache
+        .capabilities
+        .supports_structured_outputs = true;
+    m_high_base_cheap_cache.capabilities.supports_reasoning = true;
+    m_high_base_cheap_cache.capabilities.supports_prompt_caching = true;
+    m_high_base_cheap_cache.cost = Some(taiyi_llm_catalog::ModelCost {
+        input_token_price: Some(taiyi_llm_catalog::TokenPrice {
+            amount_microunits: 2_000_000,
+            currency: "USD".to_string(),
+            unit: taiyi_llm_catalog::TokenPriceUnit::PerMillionTokens,
+        }),
+        cached_input_token_price: Some(taiyi_llm_catalog::TokenPrice {
+            amount_microunits: 100_000,
+            currency: "USD".to_string(),
+            unit: taiyi_llm_catalog::TokenPriceUnit::PerMillionTokens,
+        }),
+        output_token_price: Some(taiyi_llm_catalog::TokenPrice {
+            amount_microunits: 2_000_000,
+            currency: "USD".to_string(),
+            unit: taiyi_llm_catalog::TokenPriceUnit::PerMillionTokens,
+        }),
+        reasoning_token_price: Some(taiyi_llm_catalog::TokenPrice {
+            amount_microunits: 500_000,
+            currency: "USD".to_string(),
+            unit: taiyi_llm_catalog::TokenPriceUnit::PerMillionTokens,
+        }),
+        effective_date: "2026-12-31".to_string(),
+        ..Default::default()
+    });
+
+    let mut m_low_base = base;
+    m_low_base.model_id = "m-low-base".to_string();
+    m_low_base.capabilities.supports_structured_outputs = true;
+    m_low_base.capabilities.supports_reasoning = true;
+    m_low_base.capabilities.supports_prompt_caching = true;
+    m_low_base.cost = Some(taiyi_llm_catalog::ModelCost {
+        input_token_price: Some(taiyi_llm_catalog::TokenPrice {
+            amount_microunits: 1_000_000,
+            currency: "USD".to_string(),
+            unit: taiyi_llm_catalog::TokenPriceUnit::PerMillionTokens,
+        }),
+        output_token_price: Some(taiyi_llm_catalog::TokenPrice {
+            amount_microunits: 2_000_000,
+            currency: "USD".to_string(),
+            unit: taiyi_llm_catalog::TokenPriceUnit::PerMillionTokens,
+        }),
+        effective_date: "2026-12-31".to_string(),
+        ..Default::default()
+    });
+
+    catalog.providers[0].models = vec![m_no_cap, m_low_base, m_high_base_cheap_cache];
+
+    let request = RouteSelectionRequest {
+        routes: vec![
+            LlmRoute::new("no-cap", "openai", "m-no-cap"),
+            LlmRoute::new("low-base", "openai", "m-low-base"),
+            LlmRoute::new("cheap-cache", "openai", "m-cheap-cache"),
+        ],
+        requirement: CapabilityRequirement {
+            needs_structured_outputs: true,
+            needs_reasoning: true,
+            needs_prompt_caching: true,
+            ..Default::default()
+        },
+        usage: Some(taiyi_llm_core::LlmUsage {
+            input_tokens: Some(1_000_000),
+            cached_input_tokens: Some(900_000),
+            output_tokens: Some(1_000_000),
+            reasoning_tokens: Some(500_000),
+            ..Default::default()
+        }),
+        order_by_estimated_cost: true,
+    };
+
+    let selection = select_catalog_routes(&catalog, request).unwrap();
+    assert_eq!(selection.rejected.len(), 1);
+    assert_eq!(selection.rejected[0].route_id, "no-cap");
+    assert_eq!(selection.supported.len(), 2);
+    // cheap-cache: 100k*2 + 900k*0.1 + 500k*2 + 500k*0.5 = 200k + 90k + 1000k + 250k = 1_540_000
+    // low-base:    1M*1 + 1M*2 = 3_000_000
+    assert_eq!(selection.supported[0].route.route_id, "cheap-cache");
+    assert_eq!(
+        selection.supported[0]
+            .estimated_cost
+            .as_ref()
+            .unwrap()
+            .total_cost_microunits,
+        1_540_000
+    );
+    assert_eq!(selection.supported[1].route.route_id, "low-base");
+    assert_eq!(
+        selection.supported[1]
+            .estimated_cost
+            .as_ref()
+            .unwrap()
+            .total_cost_microunits,
+        3_000_000
+    );
 }

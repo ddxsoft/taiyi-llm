@@ -83,3 +83,29 @@ fn yaml_checked_helper_returns_parse_error_variant() {
     let err = parse_runtime_config_yaml_checked("providers: [broken").unwrap_err();
     assert!(matches!(err, RuntimeConfigError::ParseError { .. }));
 }
+
+#[test]
+fn yaml_checked_parse_error_does_not_echo_inline_secrets() {
+    let cases = [
+        // Syntax error near a secret
+        "providers:\n  - id: p\n    api_key: sk-live-secret-99999\n    broken: [",
+        // Valid YAML where enum mismatch rejects the secret value directly
+        "providers:\n  - id: p\n    kind: sk-live-secret-99999\n    endpoint: https://example.invalid\n    credential:\n      type: env\n      names: [API_KEY]\n    capabilities: {}\n    defaults: {}\nprofiles: []",
+        // Valid YAML where integer type mismatch rejects the secret value directly
+        "providers:\n  - id: p\n    kind: open_ai_compatible\n    endpoint: https://example.invalid\n    credential:\n      type: env\n      names: [API_KEY]\n    capabilities: {}\n    defaults:\n      timeout_ms: sk-live-secret-99999\nprofiles: []",
+    ];
+
+    for input in cases {
+        let err = parse_runtime_config_yaml_checked(input).unwrap_err();
+        let rendered = err.to_string();
+        assert!(matches!(err, RuntimeConfigError::ParseError { .. }));
+        assert!(
+            rendered.contains("line "),
+            "expected location info in parse error: {rendered}"
+        );
+        assert!(
+            !rendered.contains("sk-live-secret-99999"),
+            "secret leaked in parse error: {rendered}"
+        );
+    }
+}

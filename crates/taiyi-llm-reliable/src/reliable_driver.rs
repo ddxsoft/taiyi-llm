@@ -4,8 +4,13 @@ use futures_util::{stream, Stream, StreamExt};
 use taiyi_llm_core::{
     LlmDriver, LlmError, LlmFailureKind, LlmRequest, LlmResponse, LlmStreamEvent,
 };
+use taiyi_llm_observe::{
+    AdvisoryCostEstimator, ExecutionEventSink, ExecutionPolicyMetadata, ObserverMode,
+    RouteSelectionKind,
+};
 
 use crate::events::NoopFallbackEventSink;
+use crate::observe::{CompleteObservationGuard, ExecObserver, ObservedStream, ObserverConfig};
 use crate::suppress::{HalfOpenProbeGuard, RouteAvailability};
 use crate::{
     BackoffStrategy, CredentialPool, CredentialRef, FallbackRevertPolicy, LlmDriverFactory,
@@ -23,6 +28,7 @@ pub struct ReliableLlmDriver<F> {
     suppress: Arc<ProfileSuppressRegistry>,
     cooldown: Option<Arc<crate::cooldown::CredentialCooldownState>>,
     admission: Option<Arc<tokio::sync::Semaphore>>,
+    observer: Option<ObserverConfig>,
 }
 
 pub struct ReliableLlmDriverBuilder<F> {
@@ -35,6 +41,10 @@ pub struct ReliableLlmDriverBuilder<F> {
     suppress: Arc<ProfileSuppressRegistry>,
     credential_cooldown: Option<crate::CredentialCooldownPolicy>,
     max_concurrent_requests: Option<usize>,
+    execution_observer: Option<Arc<dyn ExecutionEventSink>>,
+    observer_mode: ObserverMode,
+    advisory_cost_estimator: Option<Arc<dyn AdvisoryCostEstimator>>,
+    execution_policy_metadata: Option<ExecutionPolicyMetadata>,
 }
 
 impl<F> ReliableLlmDriverBuilder<F> {
@@ -49,6 +59,10 @@ impl<F> ReliableLlmDriverBuilder<F> {
             suppress: Arc::new(ProfileSuppressRegistry::default()),
             credential_cooldown: None,
             max_concurrent_requests: None,
+            execution_observer: None,
+            observer_mode: ObserverMode::BestEffort,
+            advisory_cost_estimator: None,
+            execution_policy_metadata: None,
         }
     }
 
@@ -101,6 +115,33 @@ impl<F> ReliableLlmDriverBuilder<F> {
         self
     }
 
+    /// Attaches a full-lifecycle [`ExecutionEventSink`] observer. Disabled by default
+    /// (zero overhead when unset).
+    pub fn execution_observer(mut self, sink: Arc<dyn ExecutionEventSink>) -> Self {
+        self.execution_observer = Some(sink);
+        self
+    }
+
+    /// Configures failure handling for [`Self::execution_observer`]. Defaults to
+    /// [`ObserverMode::BestEffort`].
+    pub fn observer_mode(mut self, mode: ObserverMode) -> Self {
+        self.observer_mode = mode;
+        self
+    }
+
+    /// Attaches an optional advisory cost estimator used when emitting completed
+    /// execution events with `LlmUsage`.
+    pub fn advisory_cost_estimator(mut self, estimator: Arc<dyn AdvisoryCostEstimator>) -> Self {
+        self.advisory_cost_estimator = Some(estimator);
+        self
+    }
+
+    /// Attaches static policy provenance metadata to emitted execution events.
+    pub fn execution_policy_metadata(mut self, metadata: ExecutionPolicyMetadata) -> Self {
+        self.execution_policy_metadata = Some(metadata);
+        self
+    }
+
     pub fn build(self) -> Result<ReliableLlmDriver<F>, LlmError> {
         if self.policy.max_attempts_per_route == 0 {
             return Err(LlmError::unsupported(
@@ -124,6 +165,13 @@ impl<F> ReliableLlmDriverBuilder<F> {
             ))
         });
         let admission = crate::admission::new_limiter(self.max_concurrent_requests)?;
+        let observer = self.execution_observer.map(|sink| ObserverConfig {
+            sink,
+            mode: self.observer_mode,
+            cost_estimator: self.advisory_cost_estimator,
+            policy_metadata: self.execution_policy_metadata,
+            max_concurrent_requests: self.max_concurrent_requests,
+        });
         Ok(ReliableLlmDriver {
             factory: Arc::new(self.factory),
             routes: self.routes,
@@ -134,6 +182,7 @@ impl<F> ReliableLlmDriverBuilder<F> {
             suppress: self.suppress,
             cooldown,
             admission,
+            observer,
         })
     }
 }
@@ -144,13 +193,41 @@ where
     F: LlmDriverFactory + Clone + Send + Sync + 'static,
 {
     async fn complete(&self, mut req: LlmRequest) -> Result<LlmResponse, LlmError> {
-        if req.metadata.cancellation.is_some() {
+        let observer = self.observer.as_ref().map(|config| {
+            ExecObserver::new(
+                config.clone(),
+                &req.metadata,
+                false,
+                self.routes.len(),
+                self.policy.max_attempts_per_route,
+            )
+        });
+        if let Some(cancel) = &req.metadata.cancellation {
+            if let Some(obs) = observer {
+                let reason = cancel
+                    .reason
+                    .clone()
+                    .or_else(|| Some("request cancelled".to_string()));
+                obs.emit_started()?;
+                obs.emit_cancelled(reason)?;
+            }
             return Err(LlmError::cancelled("request cancelled"));
         }
+        if let Some(obs) = &observer {
+            obs.emit_started()?;
+        }
+        let _drop_guard = CompleteObservationGuard::new(observer.clone());
         let timeout_ms = req.metadata.total_timeout_ms.take();
-        crate::deadline::complete_with_deadline(timeout_ms, async {
-            let _permit = crate::admission::try_admit(self.admission.as_ref())?;
-            let mut run = Run::new(self.clone_runtime(), req);
+        let mut admission_rejected = false;
+        let outcome = crate::deadline::complete_with_deadline(timeout_ms, async {
+            let _permit = match crate::admission::try_admit(self.admission.as_ref()) {
+                Ok(permit) => permit,
+                Err(err) => {
+                    admission_rejected = true;
+                    return Err(err);
+                }
+            };
+            let mut run = Run::new(self.clone_runtime(), req, observer.clone());
             loop {
                 let driver = run.driver().await?;
                 let attempt_req = run.take_or_clone_req();
@@ -163,21 +240,76 @@ where
                 }
             }
         })
-        .await
+        .await;
+
+        match outcome {
+            Ok(response) => {
+                if let Some(obs) = &observer {
+                    obs.emit_attempt_and_execution_succeeded(
+                        response.finish_reason.clone(),
+                        response.usage.clone(),
+                    )?;
+                }
+                Ok(response)
+            }
+            Err(error) => {
+                if let Some(obs) = &observer {
+                    if !obs.is_completed() {
+                        match &error {
+                            LlmError::DeadlineExceeded { timeout_ms } => {
+                                obs.emit_deadline_exceeded(*timeout_ms)?;
+                            }
+                            LlmError::Cancelled { message } => {
+                                obs.emit_cancelled(Some(message.clone()))?;
+                            }
+                            _ if admission_rejected => {
+                                obs.emit_admission_rejected()?;
+                            }
+                            _ => {
+                                obs.emit_execution_failed(&error)?;
+                            }
+                        }
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 
     fn stream(
         &self,
         mut req: LlmRequest,
     ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
-        if req.metadata.cancellation.is_some() {
-            return Box::pin(stream::once(async {
+        if let Some(cancel) = &req.metadata.cancellation {
+            let cancelled_stream: ProviderStream = Box::pin(stream::once(async {
                 Err(LlmError::cancelled("request cancelled"))
             }));
+            return match self.observer.as_ref() {
+                Some(config) => {
+                    let obs = ExecObserver::new(
+                        config.clone(),
+                        &req.metadata,
+                        true,
+                        self.routes.len(),
+                        self.policy.max_attempts_per_route,
+                    );
+                    ObservedStream::wrap_pre_cancelled(cancelled_stream, obs, cancel.reason.clone())
+                }
+                None => cancelled_stream,
+            };
         }
+        let observer = self.observer.as_ref().map(|config| {
+            ExecObserver::new(
+                config.clone(),
+                &req.metadata,
+                true,
+                self.routes.len(),
+                self.policy.max_attempts_per_route,
+            )
+        });
         let timeout_ms = req.metadata.total_timeout_ms.take();
         let state = StreamRun {
-            run: Run::streaming(self.clone_runtime(), req),
+            run: Run::streaming(self.clone_runtime(), req, observer.clone()),
             upstream: None,
             phase: LlmStreamPhase::BeforeFirstVisibleEvent,
             saw_end: false,
@@ -230,7 +362,22 @@ where
                         // Drop the HTTP stream before backoff or fallback.
                         state.upstream = None;
                         if state.phase != LlmStreamPhase::BeforeFirstVisibleEvent {
-                            state.run.record_credential_failure(&error);
+                            if matches!(
+                                error,
+                                LlmError::Cancelled { .. } | LlmError::DeadlineExceeded { .. }
+                            ) {
+                                state.done = true;
+                                return Some((Err(error), state));
+                            }
+                            let cooldown_ms = state.run.record_credential_failure(&error);
+                            if let Err(audit_err) = state.run.observe_post_visible_stream_failure(
+                                &error,
+                                state.phase,
+                                cooldown_ms,
+                            ) {
+                                state.done = true;
+                                return Some((Err(audit_err), state));
+                            }
                             state.done = true;
                             return Some((Err(error), state));
                         }
@@ -243,7 +390,11 @@ where
             }
         }));
         let admitted = crate::admission::stream_with_admission(inner, self.admission.clone());
-        crate::deadline::stream_with_deadline(admitted, timeout_ms)
+        let deadlined = crate::deadline::stream_with_deadline(admitted, timeout_ms);
+        match observer {
+            Some(obs) => ObservedStream::wrap(deadlined, obs),
+            None => deadlined,
+        }
     }
 }
 
@@ -259,6 +410,7 @@ impl<F: Clone> ReliableLlmDriver<F> {
             suppress: self.suppress.clone(),
             cooldown: self.cooldown.clone(),
             admission: self.admission.clone(),
+            observer: self.observer.clone(),
         }
     }
 }
@@ -283,14 +435,16 @@ struct Run<F> {
     attempt: usize,
     selected: bool,
     credential: Option<CredentialRef>,
+    attempt_credential_rotated: bool,
     active_probe: Option<HalfOpenProbeGuard>,
     last_error: Option<LlmError>,
     cooldown_error: Option<LlmError>,
     fallback: bool,
     streaming: bool,
+    observer: Option<ExecObserver>,
 }
 impl<F: LlmDriverFactory> Run<F> {
-    fn new(runtime: ReliableLlmDriver<F>, req: LlmRequest) -> Self {
+    fn new(runtime: ReliableLlmDriver<F>, req: LlmRequest, observer: Option<ExecObserver>) -> Self {
         let single_shot = runtime.routes.len() == 1 && runtime.policy.max_attempts_per_route == 1;
         let request_id = req.metadata.request_id.clone();
         let cancelled = req.metadata.cancellation.is_some();
@@ -304,11 +458,13 @@ impl<F: LlmDriverFactory> Run<F> {
             attempt: 1,
             selected: false,
             credential: None,
+            attempt_credential_rotated: false,
             active_probe: None,
             last_error: None,
             cooldown_error: None,
             fallback: false,
             streaming: false,
+            observer,
         }
     }
     fn take_or_clone_req(&mut self) -> LlmRequest {
@@ -328,8 +484,12 @@ impl<F: LlmDriverFactory> Run<F> {
             probe.mark_succeeded();
         }
     }
-    fn streaming(runtime: ReliableLlmDriver<F>, req: LlmRequest) -> Self {
-        let mut run = Self::new(runtime, req);
+    fn streaming(
+        runtime: ReliableLlmDriver<F>,
+        req: LlmRequest,
+        observer: Option<ExecObserver>,
+    ) -> Self {
+        let mut run = Self::new(runtime, req, observer);
         run.streaming = true;
         run
     }
@@ -364,17 +524,39 @@ impl<F: LlmDriverFactory> Run<F> {
             Some(current) => pool.next_different(current).map(Some).ok_or(None),
         }
     }
-    fn record_credential_failure(&self, error: &LlmError) -> bool {
+    fn record_credential_failure(&self, error: &LlmError) -> Option<u64> {
         match (
             &self.runtime.cooldown,
             &self.runtime.routes[self.index].credential_pool,
             &self.credential,
         ) {
             (Some(state), Some(pool), Some(reference)) => {
-                state.record_failure(self.index, pool, reference, error)
+                state.record_failure_ms(self.index, pool, reference, error)
             }
-            _ => false,
+            _ => None,
         }
+    }
+    fn observe_post_visible_stream_failure(
+        &self,
+        error: &LlmError,
+        phase: LlmStreamPhase,
+        cooldown_ms: Option<u64>,
+    ) -> Result<(), LlmError> {
+        let Some(obs) = &self.observer else {
+            return Ok(());
+        };
+        let route = &self.runtime.routes[self.index];
+        obs.emit_attempt_failed(
+            route,
+            self.attempt,
+            error,
+            Some(stream_phase_label(phase)),
+            false,
+        )?;
+        if let Some(ms) = cooldown_ms {
+            obs.emit_credential_cooled(route, ms, failure_kind(error))?;
+        }
+        Ok(())
     }
     fn skip_cooling_route(&mut self, retry_after_ms: u64) {
         let route = &self.runtime.routes[self.index];
@@ -467,6 +649,16 @@ impl<F: LlmDriverFactory> Run<F> {
                     };
                 }
                 self.active_probe = acquired_probe;
+                if let Some(obs) = &self.observer {
+                    let selection_reason = if self.active_probe.is_some() {
+                        RouteSelectionKind::HalfOpenProbe
+                    } else if self.fallback || self.index > 0 {
+                        RouteSelectionKind::Fallback
+                    } else {
+                        RouteSelectionKind::Primary
+                    };
+                    obs.emit_route_selected(route, selection_reason)?;
+                }
                 if self.fallback {
                     let mut event = LlmFallbackEvent::new(
                         LlmFallbackEventKind::FallbackSelected,
@@ -488,6 +680,7 @@ impl<F: LlmDriverFactory> Run<F> {
                         .and_then(CredentialPool::next_ref);
                 }
                 self.attempt = 1;
+                self.attempt_credential_rotated = false;
                 self.selected = true;
             }
             if let Some(ms) = self.refresh_cooled_credential() {
@@ -497,6 +690,13 @@ impl<F: LlmDriverFactory> Run<F> {
             let mut pinned = self.runtime.routes[self.index].clone();
             if let Some(credential) = &self.credential {
                 pinned.credential_pool = Some(CredentialPool::new(vec![credential.clone()]));
+            }
+            if let Some(obs) = &self.observer {
+                obs.emit_attempt_started(
+                    &self.runtime.routes[self.index],
+                    self.attempt,
+                    self.attempt_credential_rotated,
+                )?;
             }
             match self.runtime.factory.build_driver(&pinned).await {
                 Ok(driver) => return Ok(driver),
@@ -515,7 +715,8 @@ impl<F: LlmDriverFactory> Run<F> {
         ) {
             return Err(error);
         }
-        let credential_managed = self.record_credential_failure(&error);
+        let cooldown_ms = self.record_credential_failure(&error);
+        let credential_managed = cooldown_ms.is_some();
         let route = &self.runtime.routes[self.index];
         let policy = &self.runtime.policy;
         let kind = failure_kind(&error);
@@ -549,6 +750,18 @@ impl<F: LlmDriverFactory> Run<F> {
             None
         };
         let rotated = next.is_some();
+        if let Some(obs) = &self.observer {
+            obs.emit_attempt_failed(
+                route,
+                self.attempt,
+                &error,
+                phase.map(stream_phase_label),
+                rotated,
+            )?;
+            if let Some(ms) = cooldown_ms {
+                obs.emit_credential_cooled(route, ms, kind.clone())?;
+            }
+        }
         let mut event = provider_metadata_event(
             &error,
             LlmFallbackEvent::new(
@@ -576,6 +789,7 @@ impl<F: LlmDriverFactory> Run<F> {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
             self.attempt += 1;
+            self.attempt_credential_rotated = rotated;
             self.last_error = Some(error);
             return Ok(());
         }
@@ -632,7 +846,7 @@ fn should_suppress_route(kind: &LlmFailureKind) -> bool {
 
 fn failure_kind(error: &LlmError) -> LlmFailureKind {
     match error {
-        LlmError::Provider { kind, .. } => kind.clone(),
+        LlmError::Provider(provider) => provider.kind.clone(),
         LlmError::Unsupported { .. } => LlmFailureKind::UnsupportedFeature,
         LlmError::Cancelled { .. } => LlmFailureKind::NonRetryable,
         LlmError::DeadlineExceeded { .. } => LlmFailureKind::NonRetryable,
@@ -641,12 +855,11 @@ fn failure_kind(error: &LlmError) -> LlmFailureKind {
 
 fn provider_metadata_event(error: &LlmError, event: LlmFallbackEvent) -> LlmFallbackEvent {
     match error {
-        LlmError::Provider {
-            status,
-            body_excerpt,
-            retry_after_ms,
-            ..
-        } => event.with_provider_metadata(*status, *retry_after_ms, body_excerpt.as_deref()),
+        LlmError::Provider(provider) => event.with_provider_metadata(
+            provider.status,
+            provider.retry_after_ms,
+            provider.body_excerpt.as_deref(),
+        ),
         _ => event,
     }
 }
@@ -672,6 +885,13 @@ fn next_stream_phase(_current: LlmStreamPhase, event: &LlmStreamEvent) -> LlmStr
     }
 }
 
+pub(crate) fn stream_phase_after_event(event: &LlmStreamEvent) -> &'static str {
+    stream_phase_label(next_stream_phase(
+        LlmStreamPhase::BeforeFirstVisibleEvent,
+        event,
+    ))
+}
+
 fn stream_phase_label(phase: LlmStreamPhase) -> &'static str {
     match phase {
         LlmStreamPhase::BeforeFirstVisibleEvent => "before_first_visible_event",
@@ -682,23 +902,7 @@ fn stream_phase_label(phase: LlmStreamPhase) -> &'static str {
 }
 
 pub(crate) fn retry_after_hint_ms(error: &LlmError) -> Option<u64> {
-    let LlmError::Provider {
-        kind,
-        retry_after_ms,
-        ..
-    } = error
-    else {
-        return None;
-    };
-    let nested = match kind {
-        LlmFailureKind::RateLimited { retry_after_ms } => *retry_after_ms,
-        _ => None,
-    };
-    (*retry_after_ms)
-        .into_iter()
-        .chain(nested)
-        .max()
-        .filter(|ms| *ms > 0)
+    error.retry_after_ms().filter(|ms| *ms > 0)
 }
 
 #[cfg(test)]
@@ -715,15 +919,7 @@ mod cooldown_admission_tests {
         }
     }
     fn request() -> LlmRequest {
-        LlmRequest {
-            messages: vec![],
-            system: None,
-            tools: vec![],
-            response_format: None,
-            temperature: None,
-            max_tokens: None,
-            metadata: Default::default(),
-        }
+        LlmRequest::default()
     }
     #[tokio::test(start_paused = true)]
     async fn v045_rechecks_candidate_before_factory() {
@@ -739,7 +935,7 @@ mod cooldown_admission_tests {
             })
             .build()
             .unwrap();
-        let mut run = Run::new(runtime, request());
+        let mut run = Run::new(runtime, request(), None);
         run.credential = Some(b.clone());
         run.selected = true;
         let error = LlmError::provider(
@@ -760,10 +956,7 @@ mod cooldown_admission_tests {
         assert_eq!(run.refresh_cooled_credential(), Some(1_000));
         assert!(matches!(
             run.driver().await,
-            Err(LlmError::Provider {
-                retry_after_ms: Some(1_000),
-                ..
-            })
+            Err(LlmError::Provider(err)) if err.retry_after_ms == Some(1_000)
         ));
     }
     #[tokio::test(start_paused = true)]
@@ -778,7 +971,7 @@ mod cooldown_admission_tests {
             .credential_cooldown(CredentialCooldownPolicy::default())
             .build()
             .unwrap();
-        let mut run = Run::new(runtime, request());
+        let mut run = Run::new(runtime, request(), None);
         run.credential = Some(b.clone());
         run.selected = true;
         let error = LlmError::provider(

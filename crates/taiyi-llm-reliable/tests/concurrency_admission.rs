@@ -20,6 +20,7 @@ fn request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: Default::default(),
+        ..Default::default()
     }
 }
 fn response() -> LlmResponse {
@@ -42,10 +43,17 @@ fn end() -> LlmStreamEvent {
     }
 }
 fn assert_busy(error: LlmError) {
-    assert!(matches!(error, LlmError::Provider {
-        kind: LlmFailureKind::ProviderOverloaded, provider_id: None, model: None,
-        status: None, retry_after_ms: None, source: None, body_excerpt: Some(ref body),
-    } if body == "concurrency_limit_reached"));
+    assert!(matches!(
+        error,
+        LlmError::Provider(ref provider)
+            if provider.kind == LlmFailureKind::ProviderOverloaded
+                && provider.provider_id.is_none()
+                && provider.model.is_none()
+                && provider.status.is_none()
+                && provider.retry_after_ms.is_none()
+                && provider.source.is_none()
+                && provider.body_excerpt.as_deref() == Some("concurrency_limit_reached")
+    ));
 }
 #[derive(Clone, Default)]
 struct Gate {
@@ -397,17 +405,11 @@ async fn v046_stream_terminal_result_releases_without_another_poll() {
             )),
             1 => assert!(matches!(
                 events.next().await,
-                Some(Err(LlmError::Provider {
-                    kind: LlmFailureKind::AuthRejected,
-                    ..
-                }))
+                Some(Err(LlmError::Provider(provider))) if provider.kind == LlmFailureKind::AuthRejected
             )),
             _ => assert!(matches!(
                 events.next().await,
-                Some(Err(LlmError::Provider {
-                    kind: LlmFailureKind::Transient,
-                    ..
-                }))
+                Some(Err(LlmError::Provider(provider))) if provider.kind == LlmFailureKind::Transient
             )),
         }
         assert_eq!(rig.live(), 0);
@@ -694,10 +696,7 @@ async fn v046_visible_credential_failure_cools_and_releases_without_replay() {
     assert_busy(rig.driver.complete(request()).await.unwrap_err());
     assert!(matches!(
         events.next().await,
-        Some(Err(LlmError::Provider {
-            kind: LlmFailureKind::AuthRejected,
-            ..
-        }))
+        Some(Err(LlmError::Provider(provider))) if provider.kind == LlmFailureKind::AuthRejected
     ));
     assert_eq!(rig.live(), 0);
     assert!(rig.sink.events().is_empty());

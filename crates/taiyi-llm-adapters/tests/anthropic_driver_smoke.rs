@@ -54,6 +54,7 @@ async fn sends_anthropic_message_shape_with_system_and_tools() {
         temperature: Some(0.1),
         max_tokens: Some(128),
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     };
 
     let response = driver.complete(req).await.unwrap();
@@ -296,19 +297,13 @@ async fn maps_invalid_anthropic_tool_use_payload_to_non_retryable_provider_error
         .await
         .unwrap_err();
 
-    let LlmError::Provider {
-        kind,
-        status,
-        body_excerpt,
-        ..
-    } = &err
-    else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::NonRetryable);
-    assert_eq!(*status, Some(200));
-    assert!(body_excerpt.as_ref().unwrap().contains("tool_use"));
+    assert_eq!(provider.kind, LlmFailureKind::NonRetryable);
+    assert_eq!(provider.status, Some(200));
+    assert!(provider.body_excerpt.as_ref().unwrap().contains("tool_use"));
 }
 
 #[tokio::test]
@@ -326,19 +321,14 @@ async fn maps_anthropic_http_error_without_leaking_secret() {
     let driver = test_driver(&server, Some("sk-ant-test-secret"));
     let err = driver.complete(empty_request()).await.unwrap_err();
 
-    let LlmError::Provider {
-        kind,
-        status,
-        body_excerpt,
-        ..
-    } = &err
-    else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::AuthRejected);
-    assert_eq!(*status, Some(401));
-    assert!(!body_excerpt
+    assert_eq!(provider.kind, LlmFailureKind::AuthRejected);
+    assert_eq!(provider.status, Some(401));
+    assert!(!provider
+        .body_excerpt
         .as_ref()
         .unwrap()
         .contains("sk-ant-test-secret"));
@@ -359,15 +349,7 @@ fn test_driver(server: &MockServer, api_key: Option<&str>) -> AnthropicDriver {
 }
 
 fn empty_request() -> LlmRequest {
-    LlmRequest {
-        messages: Vec::new(),
-        system: None,
-        tools: Vec::new(),
-        response_format: None,
-        temperature: None,
-        max_tokens: None,
-        metadata: LlmRequestMetadata::default(),
-    }
+    LlmRequest::default()
 }
 
 fn anthropic_tool_result_round_trip_request() -> LlmRequest {
@@ -400,6 +382,7 @@ fn anthropic_tool_result_round_trip_request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     }
 }
 

@@ -28,14 +28,16 @@ pub(crate) async fn send_complete(
         .timeout(Duration::from_millis(endpoint.timeout_ms))
         .send()
         .await
-        .map_err(|err| LlmError::Provider {
-            kind: LlmFailureKind::Transient,
-            provider_id: Some(endpoint.provider_id.to_string()),
-            model: Some(endpoint.model.to_string()),
-            status: None,
-            body_excerpt: None,
-            retry_after_ms: None,
-            source: Some(Box::new(err.without_url())),
+        .map_err(|err| {
+            LlmError::provider_with_source(
+                LlmFailureKind::Transient,
+                Some(endpoint.provider_id.to_string()),
+                Some(endpoint.model.to_string()),
+                None,
+                None,
+                None,
+                Box::new(err.without_url()),
+            )
         })?;
 
     let status = response.status();
@@ -77,15 +79,15 @@ pub(crate) async fn open_sse_stream<P: Parser>(
             {
                 Ok(Ok(response)) => response,
                 Ok(Err(err)) => {
-                    let error = LlmError::Provider {
-                        kind: LlmFailureKind::Transient,
-                        provider_id: Some(endpoint.provider_id.to_string()),
-                        model: Some(endpoint.model.to_string()),
-                        status: None,
-                        body_excerpt: None,
-                        retry_after_ms: None,
-                        source: Some(Box::new(err.without_url())),
-                    };
+                    let error = LlmError::provider_with_source(
+                        LlmFailureKind::Transient,
+                        Some(endpoint.provider_id.to_string()),
+                        Some(endpoint.model.to_string()),
+                        None,
+                        None,
+                        None,
+                        Box::new(err.without_url()),
+                    );
                     return Box::pin(stream::once(async move { Err(error) }));
                 }
                 Err(_) => {
@@ -111,15 +113,15 @@ pub(crate) async fn open_sse_stream<P: Parser>(
         {
             Ok(response) => response,
             Err(err) => {
-                let error = LlmError::Provider {
-                    kind: LlmFailureKind::Transient,
-                    provider_id: Some(endpoint.provider_id.to_string()),
-                    model: Some(endpoint.model.to_string()),
-                    status: None,
-                    body_excerpt: None,
-                    retry_after_ms: None,
-                    source: Some(Box::new(err.without_url())),
-                };
+                let error = LlmError::provider_with_source(
+                    LlmFailureKind::Transient,
+                    Some(endpoint.provider_id.to_string()),
+                    Some(endpoint.model.to_string()),
+                    None,
+                    None,
+                    None,
+                    Box::new(err.without_url()),
+                );
                 return Box::pin(stream::once(async move { Err(error) }));
             }
         },

@@ -164,6 +164,7 @@ fn empty_request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -313,10 +314,7 @@ async fn invalid_request_does_not_retry_or_fallback_by_default() {
     let error = driver.complete(empty_request()).await.unwrap_err();
     assert!(matches!(
         error,
-        LlmError::Provider {
-            kind: LlmFailureKind::InvalidRequest,
-            ..
-        }
+        LlmError::Provider(provider) if provider.kind == LlmFailureKind::InvalidRequest
     ));
 }
 

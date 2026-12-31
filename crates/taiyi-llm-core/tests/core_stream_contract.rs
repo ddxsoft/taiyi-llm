@@ -26,6 +26,7 @@ async fn default_stream_returns_unsupported_event_error() {
         temperature: None,
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     };
 
     let mut stream = driver.stream(req);

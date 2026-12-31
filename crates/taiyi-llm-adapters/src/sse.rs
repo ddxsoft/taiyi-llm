@@ -27,18 +27,18 @@ impl Context {
         )
     }
     pub fn schema(&self, text: &str, err: serde_json::Error) -> LlmError {
-        LlmError::Provider {
-            kind: LlmFailureKind::SchemaMismatch,
-            provider_id: Some(self.provider.clone()),
-            model: Some(self.model.clone()),
-            status: None,
-            body_excerpt: Some(crate::error_classification::bounded_body_excerpt(
+        LlmError::provider_with_source(
+            LlmFailureKind::SchemaMismatch,
+            Some(self.provider.clone()),
+            Some(self.model.clone()),
+            None,
+            Some(crate::error_classification::bounded_body_excerpt(
                 text,
                 self.excerpt,
             )),
-            retry_after_ms: None,
-            source: Some(safe_json_error(err)),
-        }
+            None,
+            safe_json_error(err),
+        )
     }
 }
 
@@ -55,11 +55,81 @@ pub(crate) fn safe_json_error(err: serde_json::Error) -> Box<dyn std::error::Err
     ))
 }
 
+const MAX_STOP_SEQUENCES: usize = 16;
+const MAX_STOP_SEQUENCE_CHARS: usize = 256;
+const MAX_JSON_SCHEMA_NAME_BYTES: usize = 64;
+
 pub(crate) fn validate_request(req: &taiyi_llm_core::LlmRequest) -> Result<(), LlmError> {
     if req.metadata.cancellation.is_some() {
         return Err(LlmError::Cancelled {
             message: "request cancelled".into(),
         });
+    }
+    if let Some(temperature) = req.temperature {
+        if !temperature.is_finite() || temperature < 0.0 {
+            return Err(LlmError::unsupported(
+                "temperature must be a finite non-negative number",
+            ));
+        }
+    }
+    if let Some(top_p) = req.top_p {
+        if !top_p.is_finite() || !(0.0..=1.0).contains(&top_p) {
+            return Err(LlmError::unsupported(
+                "top_p must be a finite number in 0.0..=1.0",
+            ));
+        }
+    }
+    if let Some(stop_sequences) = &req.stop_sequences {
+        if stop_sequences.len() > MAX_STOP_SEQUENCES {
+            return Err(LlmError::unsupported(
+                "stop_sequences cannot contain more than 16 entries",
+            ));
+        }
+        for stop in stop_sequences {
+            if stop.is_empty() || stop.chars().count() > MAX_STOP_SEQUENCE_CHARS {
+                return Err(LlmError::unsupported(
+                    "stop sequence must be non-empty and at most 256 characters",
+                ));
+            }
+        }
+    }
+    if let Some(tool_choice) = &req.tool_choice {
+        match tool_choice {
+            taiyi_llm_core::LlmToolChoice::Auto | taiyi_llm_core::LlmToolChoice::None => {}
+            taiyi_llm_core::LlmToolChoice::Required => {
+                if req.tools.is_empty() {
+                    return Err(LlmError::unsupported(
+                        "tool_choice=required requires at least one declared tool",
+                    ));
+                }
+            }
+            taiyi_llm_core::LlmToolChoice::Tool { name } => {
+                if name.trim().is_empty() || !req.tools.iter().any(|tool| tool.name == *name) {
+                    return Err(LlmError::unsupported(
+                        "tool_choice references an undeclared tool",
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(taiyi_llm_core::LlmResponseFormat::JsonSchema { name, schema, .. }) =
+        &req.response_format
+    {
+        if name.is_empty()
+            || name.len() > MAX_JSON_SCHEMA_NAME_BYTES
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(LlmError::unsupported(
+                "json_schema name must be 1..=64 ASCII alphanumeric, '_' or '-' characters",
+            ));
+        }
+        if !schema.is_object() {
+            return Err(LlmError::unsupported(
+                "json_schema schema must be a JSON object",
+            ));
+        }
     }
     Ok(())
 }

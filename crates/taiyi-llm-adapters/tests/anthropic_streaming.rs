@@ -2,7 +2,7 @@ use futures_util::StreamExt;
 use taiyi_llm_adapters::{AnthropicDriver, AnthropicDriverConfig};
 use taiyi_llm_core::{
     LlmContentBlock, LlmDriver, LlmError, LlmFailureKind, LlmFinishReason, LlmMessage, LlmRequest,
-    LlmRequestMetadata, LlmStreamEvent, LlmTool, LlmToolParameterSchema, LlmUsage,
+    LlmRequestMetadata, LlmStreamEvent, LlmTool, LlmToolParameterSchema, LlmUsage, LlmUsageSource,
 };
 use wiremock::{
     matchers::{body_json, method, path},
@@ -30,6 +30,7 @@ fn empty_request() -> LlmRequest {
         temperature: None,
         max_tokens: None,
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     }
 }
 
@@ -96,6 +97,7 @@ async fn sends_anthropic_streaming_message_shape() {
         temperature: None,
         max_tokens: Some(128),
         metadata: LlmRequestMetadata::default(),
+        ..Default::default()
     };
 
     let events = collect_stream(&test_driver(&server, None), req)
@@ -110,6 +112,8 @@ async fn sends_anthropic_streaming_message_shape() {
                 input_tokens: Some(4),
                 output_tokens: Some(0),
                 total_tokens: Some(4),
+                source: Some(LlmUsageSource::ProviderReported),
+                ..Default::default()
             }),
             LlmStreamEvent::MessageEnd {
                 finish_reason: None,
@@ -152,13 +156,17 @@ async fn maps_anthropic_text_deltas_and_stop_reason() {
                 input_tokens: Some(3),
                 output_tokens: Some(0),
                 total_tokens: Some(3),
+                source: Some(LlmUsageSource::ProviderReported),
+                ..Default::default()
             }),
             LlmStreamEvent::TextDelta("Hel".to_string()),
             LlmStreamEvent::TextDelta("lo".to_string()),
             LlmStreamEvent::Usage(LlmUsage {
-                input_tokens: None,
+                input_tokens: Some(3),
                 output_tokens: Some(2),
-                total_tokens: None,
+                total_tokens: Some(5),
+                source: Some(LlmUsageSource::ProviderReported),
+                ..Default::default()
             }),
             LlmStreamEvent::MessageEnd {
                 finish_reason: Some(LlmFinishReason::Stop),
@@ -203,6 +211,8 @@ async fn maps_anthropic_tool_use_input_delta_and_end() {
                 input_tokens: Some(9),
                 output_tokens: Some(0),
                 total_tokens: Some(9),
+                source: Some(LlmUsageSource::ProviderReported),
+                ..Default::default()
             }),
             LlmStreamEvent::ToolCallStart {
                 id: "toolu_1".to_string(),
@@ -220,9 +230,11 @@ async fn maps_anthropic_tool_use_input_delta_and_end() {
                 id: "toolu_1".to_string(),
             },
             LlmStreamEvent::Usage(LlmUsage {
-                input_tokens: None,
+                input_tokens: Some(9),
                 output_tokens: Some(5),
-                total_tokens: None,
+                total_tokens: Some(14),
+                source: Some(LlmUsageSource::ProviderReported),
+                ..Default::default()
             }),
             LlmStreamEvent::MessageEnd {
                 finish_reason: Some(LlmFinishReason::ToolCalls),
@@ -255,11 +267,15 @@ async fn maps_anthropic_streaming_usage_updates() {
         input_tokens: Some(11),
         output_tokens: Some(0),
         total_tokens: Some(11),
+        source: Some(LlmUsageSource::ProviderReported),
+        ..Default::default()
     })));
     assert!(events.contains(&LlmStreamEvent::Usage(LlmUsage {
-        input_tokens: None,
+        input_tokens: Some(11),
         output_tokens: Some(7),
-        total_tokens: None,
+        total_tokens: Some(18),
+        source: Some(LlmUsageSource::ProviderReported),
+        ..Default::default()
     })));
     assert!(events.contains(&LlmStreamEvent::MessageEnd {
         finish_reason: Some(LlmFinishReason::Length),
@@ -285,15 +301,13 @@ async fn maps_anthropic_streaming_error_event_without_leaking_secret() {
     .await
     .unwrap_err();
 
-    let LlmError::Provider {
-        kind, body_excerpt, ..
-    } = &err
-    else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::ProviderOverloaded);
-    assert!(!body_excerpt
+    assert_eq!(provider.kind, LlmFailureKind::ProviderOverloaded);
+    assert!(!provider
+        .body_excerpt
         .as_ref()
         .unwrap()
         .contains("sk-ant-test-secret"));
@@ -320,19 +334,14 @@ async fn maps_anthropic_streaming_http_error_without_leaking_secret() {
     .await
     .unwrap_err();
 
-    let LlmError::Provider {
-        kind,
-        status,
-        body_excerpt,
-        ..
-    } = &err
-    else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::AuthRejected);
-    assert_eq!(*status, Some(401));
-    assert!(!body_excerpt
+    assert_eq!(provider.kind, LlmFailureKind::AuthRejected);
+    assert_eq!(provider.status, Some(401));
+    assert!(!provider
+        .body_excerpt
         .as_ref()
         .unwrap()
         .contains("sk-ant-test-secret"));
@@ -356,15 +365,13 @@ async fn maps_malformed_anthropic_stream_event_to_schema_mismatch() {
         .await
         .unwrap_err();
 
-    let LlmError::Provider {
-        kind, body_excerpt, ..
-    } = &err
-    else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::SchemaMismatch);
-    assert!(!body_excerpt
+    assert_eq!(provider.kind, LlmFailureKind::SchemaMismatch);
+    assert!(!provider
+        .body_excerpt
         .as_ref()
         .unwrap()
         .contains("sk-ant-test-secret"));
@@ -388,11 +395,11 @@ async fn maps_anthropic_stream_without_message_stop_to_transient_error() {
         .await
         .unwrap_err();
 
-    let LlmError::Provider { kind, .. } = &err else {
+    let LlmError::Provider(provider) = &err else {
         panic!("expected provider error");
     };
 
-    assert_eq!(*kind, LlmFailureKind::Transient);
+    assert_eq!(provider.kind, LlmFailureKind::Transient);
 }
 
 #[tokio::test]
@@ -435,6 +442,8 @@ async fn maps_anthropic_thinking_deltas_and_signature_deltas() {
                 input_tokens: Some(5),
                 output_tokens: Some(0),
                 total_tokens: Some(5),
+                source: Some(LlmUsageSource::ProviderReported),
+                ..Default::default()
             }),
             LlmStreamEvent::ThinkingDelta("plan".to_string()),
             LlmStreamEvent::TextDelta("ok".to_string()),

@@ -99,18 +99,18 @@ impl SharedHttpClient {
 }
 
 pub(crate) fn limit_error(provider: &str, model: &str, status: Option<u16>) -> LlmError {
-    LlmError::Provider {
-        kind: LlmFailureKind::NonRetryable,
-        provider_id: Some(provider.into()),
-        model: Some(model.into()),
+    LlmError::provider_with_source(
+        LlmFailureKind::NonRetryable,
+        Some(provider.into()),
+        Some(model.into()),
         status,
-        body_excerpt: None,
-        retry_after_ms: None,
-        source: Some(Box::new(std::io::Error::new(
+        None,
+        None,
+        Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "response body exceeded configured byte limit",
-        ))),
-    }
+        )),
+    )
 }
 
 pub(crate) async fn read_text(
@@ -127,14 +127,16 @@ pub(crate) async fn read_text(
         return Err(limit_error(provider, model, Some(status)));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|err| LlmError::Provider {
-        kind: LlmFailureKind::Transient,
-        provider_id: Some(provider.into()),
-        model: Some(model.into()),
-        status: Some(status),
-        body_excerpt: None,
-        retry_after_ms: None,
-        source: Some(Box::new(err.without_url())),
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        LlmError::provider_with_source(
+            LlmFailureKind::Transient,
+            Some(provider.into()),
+            Some(model.into()),
+            Some(status),
+            None,
+            None,
+            Box::new(err.without_url()),
+        )
     })? {
         if chunk.len() > policy.max_response_bytes.saturating_sub(bytes.len()) {
             return Err(limit_error(provider, model, Some(status)));

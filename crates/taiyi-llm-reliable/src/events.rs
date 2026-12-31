@@ -90,7 +90,7 @@ impl LlmFallbackEvent {
     }
 }
 
-fn diagnostic_code_from_excerpt(excerpt: Option<&str>) -> Option<String> {
+pub(crate) fn diagnostic_code_from_excerpt(excerpt: Option<&str>) -> Option<String> {
     let excerpt = excerpt?;
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(excerpt) {
         let structured = json

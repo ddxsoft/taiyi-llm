@@ -23,6 +23,7 @@ fn request() -> LlmRequest {
         temperature: None,
         max_tokens: Some(512),
         metadata: Default::default(),
+        ..Default::default()
     }
 }
 fn driver(anthropic: bool, url: &str) -> Box<dyn LlmDriver> {
@@ -64,11 +65,8 @@ fn success(anthropic: bool) -> String {
 fn assert_limit(error: LlmError) {
     assert!(
         matches!(
-            error,
-            LlmError::Provider {
-                kind: LlmFailureKind::NonRetryable,
-                ..
-            }
+            &error,
+            LlmError::Provider(provider) if provider.kind == LlmFailureKind::NonRetryable
         ),
         "{error:?}"
     );

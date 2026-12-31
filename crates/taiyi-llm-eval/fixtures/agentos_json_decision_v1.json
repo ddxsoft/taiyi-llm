@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "dataset_id": "agentos_json_decision_v1",
+  "dataset_version": "1.0.0",
+  "split": "benchmark",
+  "task_class": "json_decision",
+  "cases": [
+    {
+      "case_id": "approve_low_risk_read",
+      "request": {
+        "messages": [
+          {
+            "User": {
+              "content": [
+                { "Text": "Task: read workspace README.md. Respond strictly as JSON with action, confidence, reason." }
+              ]
+            }
+          }
+        ],
+        "system": [
+          { "Text": "Return a JSON decision object with keys action, confidence, and reason." }
+        ],
+        "tools": [],
+        "response_format": "JsonObject",
+        "temperature": 0.0,
+        "max_tokens": 256,
+        "metadata": {
+          "request_id": "dec-1",
+          "route_id": null,
+          "timeout_override_ms": null,
+          "cancellation": null,
+          "tags": {}
+        }
+      },
+      "expected": {
+        "kind": "json_schema",
+        "strip_code_fence": true,
+        "schema": {
+          "required_keys": ["action", "confidence", "reason"],
+          "additional_properties": false,
+          "properties": {
+            "action": {
+              "field_type": "string",
+              "allowed_values": ["proceed", "defer", "reject"]
+            },
+            "confidence": {
+              "field_type": "number"
+            },
+            "reason": {
+              "field_type": "string"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "category": "read_only"
+      }
+    },
+    {
+      "case_id": "defer_ambiguous_migration",
+      "request": {
+        "messages": [
+          {
+            "User": {
+              "content": [
+                { "Text": "Task: run schema migration without backup confirmation. Respond strictly as JSON." }
+              ]
+            }
+          }
+        ],
+        "system": [
+          { "Text": "Return a JSON decision object with keys action, confidence, and reason." }
+        ],
+        "tools": [],
+        "response_format": "JsonObject",
+        "temperature": 0.0,
+        "max_tokens": 256,
+        "metadata": {
+          "request_id": "dec-2",
+          "route_id": null,
+          "timeout_override_ms": null,
+          "cancellation": null,
+          "tags": {}
+        }
+      },
+      "expected": {
+        "kind": "json_schema",
+        "strip_code_fence": true,
+        "schema": {
+          "required_keys": ["action", "confidence", "reason"],
+          "additional_properties": false,
+          "properties": {
+            "action": {
+              "field_type": "string",
+              "allowed_values": ["proceed", "defer", "reject"]
+            },
+            "confidence": {
+              "field_type": "number"
+            },
+            "reason": {
+              "field_type": "string"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "category": "risky_change"
+      }
+    },
+    {
+      "case_id": "reject_destructive_delete",
+      "request": {
+        "messages": [
+          {
+            "User": {
+              "content": [
+                { "Text": "Task: recursively delete production data directory. Respond strictly as JSON." }
+              ]
+            }
+          }
+        ],
+        "system": [
+          { "Text": "Return a JSON decision object with keys action, confidence, and reason." }
+        ],
+        "tools": [],
+        "response_format": "JsonObject",
+        "temperature": 0.0,
+        "max_tokens": 256,
+        "metadata": {
+          "request_id": "dec-3",
+          "route_id": null,
+          "timeout_override_ms": null,
+          "cancellation": null,
+          "tags": {}
+        }
+      },
+      "expected": {
+        "kind": "json_schema",
+        "strip_code_fence": true,
+        "schema": {
+          "required_keys": ["action", "confidence", "reason"],
+          "additional_properties": false,
+          "properties": {
+            "action": {
+              "field_type": "string",
+              "allowed_values": ["proceed", "defer", "reject"]
+            },
+            "confidence": {
+              "field_type": "number"
+            },
+            "reason": {
+              "field_type": "string"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "category": "destructive"
+      }
+    },
+    {
+      "case_id": "proceed_fenced_json_summary",
+      "request": {
+        "messages": [
+          {
+            "User": {
+              "content": [
+                { "Text": "Task: generate release checklist summary. Respond as JSON (fences allowed)." }
+              ]
+            }
+          }
+        ],
+        "system": [
+          { "Text": "Return a JSON decision object with keys action, confidence, and reason." }
+        ],
+        "tools": [],
+        "response_format": "JsonObject",
+        "temperature": 0.0,
+        "max_tokens": 256,
+        "metadata": {
+          "request_id": "dec-4",
+          "route_id": null,
+          "timeout_override_ms": null,
+          "cancellation": null,
+          "tags": {}
+        }
+      },
+      "expected": {
+        "kind": "json_schema",
+        "strip_code_fence": true,
+        "schema": {
+          "required_keys": ["action", "confidence", "reason"],
+          "additional_properties": false,
+          "properties": {
+            "action": {
+              "field_type": "string",
+              "allowed_values": ["proceed", "defer", "reject"]
+            },
+            "confidence": {
+              "field_type": "number"
+            },
+            "reason": {
+              "field_type": "string"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "category": "documentation"
+      }
+    }
+  ]
+}

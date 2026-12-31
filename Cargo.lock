@@ -923,10 +923,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_yaml"
-version = "0.9.34+deprecated"
+name = "serde_yaml_ng"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a8b1a1a2ebf674015cc02edccce75287f1a0130d394307b36743c2f5d504b47"
+checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
 dependencies = [
  "indexmap",
  "itoa",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "taiyi-llm-adapters"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -1026,22 +1026,23 @@ dependencies = [
 
 [[package]]
 name = "taiyi-llm-catalog"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
  "taiyi-llm-core",
+ "taiyi-llm-observe",
  "taiyi-llm-reliable",
  "thiserror 1.0.69",
 ]
 
 [[package]]
 name = "taiyi-llm-config"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
- "serde_yaml",
+ "serde_yaml_ng",
  "taiyi-llm-core",
  "taiyi-llm-reliable",
  "thiserror 1.0.69",
@@ -1049,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "taiyi-llm-core"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1062,14 +1063,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "taiyi-llm-eval"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "taiyi-llm-adapters",
+ "taiyi-llm-catalog",
+ "taiyi-llm-core",
+ "taiyi-llm-observe",
+ "taiyi-llm-reliable",
+ "thiserror 1.0.69",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
+name = "taiyi-llm-observe"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "taiyi-llm-core",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "taiyi-llm-reliable"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "futures-util",
  "serde",
  "serde_json",
  "taiyi-llm-core",
+ "taiyi-llm-observe",
  "thiserror 1.0.69",
  "tokio",
 ]

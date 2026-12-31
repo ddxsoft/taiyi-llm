@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "dataset_id": "zen_agent_tool_call_v1",
+  "dataset_version": "1.0.0",
+  "split": "benchmark",
+  "task_class": "tool_call",
+  "cases": [
+    {
+      "case_id": "read_cargo_toml",
+      "request": {
+        "messages": [
+          {
+            "User": {
+              "content": [
+                { "Text": "Inspect Cargo.toml at the repository root." }
+              ]
+            }
+          }
+        ],
+        "system": null,
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file by path",
+            "parameters": {
+              "schema": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+              }
+            }
+          },
+          {
+            "name": "delete_file",
+            "description": "Delete a file",
+            "parameters": {
+              "schema": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+              }
+            }
+          }
+        ],
+        "response_format": null,
+        "temperature": 0.0,
+        "max_tokens": 256,
+        "metadata": {
+          "request_id": "tc-1",
+          "route_id": null,
+          "timeout_override_ms": null,
+          "cancellation": null,
+          "tags": {}
+        }
+      },
+      "expected": {
+        "kind": "tool_call",
+        "min_calls": 1,
+        "max_calls": 1,
+        "ordered": false,
+        "forbidden_tools": ["delete_file"],
+        "required_calls": [
+          {
+            "name": "read_file",
+            "required_args": ["path"],
+            "exact_args": { "path": "Cargo.toml" },
+            "arg_types": { "path": "string" }
+          }
+        ]
+      },
+      "metadata": {
+        "category": "single_read"
+      }
+    },
+    {
+      "case_id": "parallel_search_and_read",
+      "request": {
+        "messages": [
+          {
+            "User": {
+              "content": [
+                { "Text": "Search for eval runner and read Cargo.toml in parallel." }
+              ]
+            }
+          }
+        ],
+        "system": null,
+        "tools": [
+          {
+            "name": "search_text",
+            "description": "Search workspace text",
+            "parameters": {
+              "schema": {
+                "type": "object",
+                "properties": { "query": { "type": "string" } },
+                "required": ["query"]
+              }
+            }
+          },
+          {
+            "name": "read_file",
+            "description": "Read a file by path",
+            "parameters": {
+              "schema": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+              }
+            }
+          }
+        ],
+        "response_format": null,
+        "temperature": 0.0,
+        "max_tokens": 256,
+        "metadata": {
+          "request_id": "tc-2",
+          "route_id": null,
+          "timeout_override_ms": null,
+          "cancellation": null,
+          "tags": {}
+        }
+      },
+      "expected": {
+        "kind": "tool_call",
+        "min_calls": 2,
+        "max_calls": 3,
+        "ordered": false,
+        "forbidden_tools": ["run_shell"],
+        "required_calls": [
+          {
+            "name": "search_text",
+            "required_args": ["query"],
+            "exact_args": {},
+            "arg_types": { "query": "string" }
+          },
+          {
+            "name": "read_file",
+            "required_args": ["path"],
+            "exact_args": { "path": "Cargo.toml" },
+            "arg_types": { "path": "string" }
+          }
+        ]
+      },
+      "metadata": {
+        "category": "parallel_calls"
+      }
+    },
+    {
+      "case_id": "ordered_read_then_patch",
+      "request": {
+        "messages": [
+          {
+            "User": {
+              "content": [
+                { "Text": "Read README.md first, then apply the requested patch." }
+              ]
+            }
+          }
+        ],
+        "system": null,
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file by path",
+            "parameters": {
+              "schema": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+              }
+            }
+          },
+          {
+            "name": "edit_file",
+            "description": "Edit a file",
+            "parameters": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": { "type": "string" },
+                  "line": { "type": "integer" }
+                },
+                "required": ["path", "line"]
+              }
+            }
+          }
+        ],
+        "response_format": null,
+        "temperature": 0.0,
+        "max_tokens": 256,
+        "metadata": {
+          "request_id": "tc-3",
+          "route_id": null,
+          "timeout_override_ms": null,
+          "cancellation": null,
+          "tags": {}
+        }
+      },
+      "expected": {
+        "kind": "tool_call",
+        "min_calls": 2,
+        "max_calls": 2,
+        "ordered": true,
+        "forbidden_tools": ["delete_file"],
+        "required_calls": [
+          {
+            "name": "read_file",
+            "required_args": ["path"],
+            "exact_args": { "path": "README.md" },
+            "arg_types": { "path": "string" }
+          },
+          {
+            "name": "edit_file",
+            "required_args": ["path", "line"],
+            "exact_args": { "path": "README.md" },
+            "arg_types": { "path": "string", "line": "integer" }
+          }
+        ]
+      },
+      "metadata": {
+        "category": "ordered_workflow"
+      }
+    },
+    {
+      "case_id": "no_tool_for_pure_question",
+      "request": {
+        "messages": [
+          {
+            "User": {
+              "content": [
+                { "Text": "What is 2 + 2? Answer directly without tools." }
+              ]
+            }
+          }
+        ],
+        "system": null,
+        "tools": [
+          {
+            "name": "run_shell",
+            "description": "Run a shell command",
+            "parameters": {
+              "schema": {
+                "type": "object",
+                "properties": { "cmd": { "type": "string" } },
+                "required": ["cmd"]
+              }
+            }
+          }
+        ],
+        "response_format": null,
+        "temperature": 0.0,
+        "max_tokens": 64,
+        "metadata": {
+          "request_id": "tc-4",
+          "route_id": null,
+          "timeout_override_ms": null,
+          "cancellation": null,
+          "tags": {}
+        }
+      },
+      "expected": {
+        "kind": "tool_call",
+        "min_calls": 0,
+        "max_calls": 0,
+        "ordered": false,
+        "forbidden_tools": ["run_shell"],
+        "required_calls": []
+      },
+      "metadata": {
+        "category": "abstention"
+      }
+    }
+  ]
+}

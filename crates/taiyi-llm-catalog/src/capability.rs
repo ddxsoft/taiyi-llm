@@ -5,6 +5,9 @@ pub struct CapabilityRequirement {
     pub needs_tools: bool,
     pub needs_streaming: bool,
     pub needs_json_mode: bool,
+    pub needs_structured_outputs: bool,
+    pub needs_reasoning: bool,
+    pub needs_prompt_caching: bool,
     pub estimated_context_tokens: Option<u32>,
     pub required_input_modalities: Vec<ModelModality>,
     pub required_output_modalities: Vec<ModelModality>,
@@ -24,6 +27,9 @@ pub enum UnsupportedCapabilityReason {
     ToolsUnsupported,
     StreamingUnsupported,
     JsonModeUnsupported,
+    StructuredOutputsUnsupported,
+    ReasoningUnsupported,
+    PromptCachingUnsupported,
     SystemPromptUnsupported,
     ContextWindowUnknown {
         requested_tokens: u32,
@@ -54,6 +60,15 @@ pub fn validate_model_capabilities(
     }
     if requirement.needs_json_mode && !model.capabilities.supports_json_mode {
         reasons.push(UnsupportedCapabilityReason::JsonModeUnsupported);
+    }
+    if requirement.needs_structured_outputs && !model.capabilities.supports_structured_outputs {
+        reasons.push(UnsupportedCapabilityReason::StructuredOutputsUnsupported);
+    }
+    if requirement.needs_reasoning && !model.capabilities.supports_reasoning {
+        reasons.push(UnsupportedCapabilityReason::ReasoningUnsupported);
+    }
+    if requirement.needs_prompt_caching && !model.capabilities.supports_prompt_caching {
+        reasons.push(UnsupportedCapabilityReason::PromptCachingUnsupported);
     }
     if requirement.needs_system_prompt && !model.capabilities.supports_system_prompt {
         reasons.push(UnsupportedCapabilityReason::SystemPromptUnsupported);

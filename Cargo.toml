@@ -3,13 +3,15 @@ resolver = "2"
 members = [
     "crates/taiyi-llm-core",
     "crates/taiyi-llm-adapters",
+    "crates/taiyi-llm-observe",
     "crates/taiyi-llm-reliable",
     "crates/taiyi-llm-config",
     "crates/taiyi-llm-catalog",
+    "crates/taiyi-llm-eval",
 ]
 
 [workspace.package]
-version = "0.4.8"
+version = "0.5.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ddxsoft/taiyi-llm"

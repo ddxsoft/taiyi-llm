@@ -30,6 +30,7 @@ fn catalog_public_api_is_importable() {
             supports_audio_input: false,
             supports_file_input: false,
             supports_system_prompt: true,
+            ..Default::default()
         },
         cost: None,
         source: Some(source.clone()),
@@ -67,6 +68,7 @@ fn capability_validation_public_api_is_importable() {
         required_input_modalities: vec![taiyi_llm_catalog::ModelModality::Text],
         required_output_modalities: vec![taiyi_llm_catalog::ModelModality::Text],
         needs_system_prompt: true,
+        ..Default::default()
     };
 
     assert_eq!(
@@ -86,6 +88,7 @@ fn capability_validation_public_api_is_importable() {
                 required_input_modalities: vec![],
                 required_output_modalities: vec![],
                 needs_system_prompt: false,
+                ..Default::default()
             },
         )
         .unwrap();

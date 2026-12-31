@@ -34,10 +34,10 @@ impl CredentialCooldownPolicy {
         Ok(())
     }
     fn duration_ms(&self, error: &LlmError) -> Option<u64> {
-        let LlmError::Provider { kind, .. } = error else {
+        let LlmError::Provider(provider) = error else {
             return None;
         };
-        match kind {
+        match &provider.kind {
             LlmFailureKind::AuthRejected => Some(self.auth_rejected_cooldown_ms),
             LlmFailureKind::RateLimited { .. } => Some(
                 self.rate_limit_cooldown_ms
@@ -141,6 +141,7 @@ impl CredentialCooldownState {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         Self::remaining(&mut entries[route], slot, Instant::now()) > 0
     }
+    #[cfg(test)]
     pub(crate) fn record_failure(
         &self,
         route: usize,
@@ -148,25 +149,33 @@ impl CredentialCooldownState {
         reference: &CredentialRef,
         error: &LlmError,
     ) -> bool {
+        self.record_failure_ms(route, pool, reference, error)
+            .is_some()
+    }
+
+    pub(crate) fn record_failure_ms(
+        &self,
+        route: usize,
+        pool: &CredentialPool,
+        reference: &CredentialRef,
+        error: &LlmError,
+    ) -> Option<u64> {
         if matches!(reference, CredentialRef::None) {
-            return false;
+            return None;
         }
-        let Some(duration_ms) = self.policy.duration_ms(error) else {
-            return false;
-        };
-        let Some(slot) = pool.index_of(reference) else {
-            return false;
-        };
+        let duration_ms = self.policy.duration_ms(error)?;
+        let slot = pool.index_of(reference)?;
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         // Sample after locking so delayed writers cannot move time backwards.
         let now = Instant::now();
         let row = &mut entries[route];
         let old = Self::remaining(row, slot, now);
+        let effective_ms = duration_ms.max(old);
         row[slot] = Some(CooldownEntry {
             observed_at: now,
-            duration_ms: duration_ms.max(old),
+            duration_ms: effective_ms,
         });
-        true
+        Some(effective_ms)
     }
 }
 

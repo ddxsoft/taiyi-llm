@@ -2,6 +2,57 @@
 
 All notable changes to `taiyi-llm` are documented in this file.
 
+## [0.5.0] - 2026-12-31
+
+### Added
+- **Core contract evolution (`taiyi-llm-core`)**:
+  - Added `LlmUsageSource` (`ProviderReported` / `Estimated` / `Unknown`) and granular non-overlapping usage fields (`cached_input_tokens`, `cache_creation_input_tokens`, `reasoning_tokens`, `source`) with `Default` on `LlmUsage`.
+  - Added `LlmResponseFormat::JsonSchema { name, schema, strict }` (`strict: bool`, `#[serde(default)]` defaults to `false`), `LlmToolChoice` (`Auto` / `None` / `Required` / `Tool { name }`), `top_p`, `stop_sequences`, `seed`, `LlmRequest::new`, `Default`, and chain builders on `LlmRequest`.
+  - Added `execution_id` and `parent_execution_id` on `LlmRequestMetadata`.
+  - Added `LlmProviderError`, `LlmError::provider_with_source`, `.as_provider()`, `.failure_kind()`, `.status()`, and unified `.retry_after_ms()`.
+- **Adapter protocol parity & Anthropic streaming usage merge (`taiyi-llm-adapters`)**:
+  - Added shared pre-flight validation for `temperature`, `top_p`, `stop_sequences`, `tool_choice`, and `JsonSchema`.
+  - OpenAI-compatible maps `JsonSchema`, `tool_choice`, `top_p`, `stop`, and `seed` (`<= i64::MAX`), and parses `cached_tokens` / `reasoning_tokens` (`LlmUsageSource::ProviderReported`).
+  - Anthropic maps `tool_choice`, `top_p`, and `stop_sequences`, rejects `JsonSchema` / `seed` fail-fast with `Unsupported`, normalizes separate cache token fields into total `input_tokens`, and merges streaming usage across `message_start` and `message_delta` (preserving `finish_reason` when subsequent `stop_reason` is `null`).
+- **Catalog granular pricing, capabilities & cost bridge (`taiyi-llm-catalog`)**:
+  - Added `cached_input_token_price`, `cache_creation_input_token_price`, and `reasoning_token_price` to `ModelCost` and corresponding microunit fields (`cached_input_cost_microunits`, `cache_creation_input_cost_microunits`, `reasoning_cost_microunits`) on `CostEstimate` (non-overlapping `u128` math, clamping, and currency consistency across all 5 price fields).
+  - Added `supports_structured_outputs`, `supports_reasoning`, and `supports_prompt_caching` on `ModelCapabilities`, `needs_structured_outputs`, `needs_reasoning`, and `needs_prompt_caching` on `CapabilityRequirement`, and `StructuredOutputsUnsupported`, `ReasoningUnsupported`, and `PromptCachingUnsupported` on `UnsupportedCapabilityReason`.
+  - Added `CostEstimate::to_advisory_summary()` and `CatalogCostEstimator` implementing `taiyi_llm_observe::AdvisoryCostEstimator` (added `taiyi-llm-observe` path dependency to `taiyi-llm-catalog` and `taiyi-llm-reliable`).
+- **Execution observability crate (`taiyi-llm-observe`)**:
+  - Added versioned `ExecutionEvent` (`schema_version = 1`), all 11 `ExecutionEventKind` lifecycle variants, `ObserverMode::{BestEffort, RequiredAudit}`, `ExecutionPolicyMetadata`, `AdvisoryCostSummary`, `AdvisoryCostEstimator`, and `generate_execution_id()`.
+  - Added idempotent UTF-8-safe secret redaction and bounding (`sanitize_event`, `redact_secrets_text`, URL/markup delimiters, header/query/kv params, JSON-escaped quotes, normalized tag-key denylist).
+  - Added non-blocking `BoundedChannelEventSink`, `RecordingExecutionEventSink`, `FanoutExecutionEventSink`, `NoopExecutionEventSink`, symmetric `encode_events_jsonl`/`decode_events_jsonl` (`MAX_JSONL_BYTES = 16 MiB`, `MAX_JSONL_EVENTS = 65_536`), and optional `tracing` feature (`TracingExecutionEventSink`, zero `tracing` dependency with `--no-default-features`).
+- **Full-lifecycle observability integration (`taiyi-llm-reliable`)**:
+  - Added opt-in `.execution_observer(...)`, `.observer_mode(...)`, `.advisory_cost_estimator(...)`, and `.execution_policy_metadata(...)` on `ReliableLlmDriverBuilder` with zero overhead when unset.
+  - Instrumented `complete()` and `stream()` with `StreamObservationGuard` and `CompleteObservationGuard` guaranteeing strict `1 ExecutionStarted : 1 ExecutionCompleted` pairing across success, failure, admission rejection, deadline expiration, pre-cancellation, and mid-stream drop cancellation.
+- **Offline evaluation & replay crate (`taiyi-llm-eval`)**:
+  - Added versioned `EvalDataset` validation, deterministic scorers (`ExactMatchScorer`, `JsonSchemaScorer`, Kuhn bipartite `ToolCallScorer`, `ExpectationDispatchScorer`, `CompositeScorer`), `EvalRunner` (complete/stream modes, controlled concurrency, advisory cost budget cutoff, reserved eval tags), `ReplayAnalyzer`, Wilson 95% confidence intervals, exact nearest-rank percentiles, and JSON/Markdown `BenchmarkComparison` rendering.
+  - Added two offline benchmark fixtures (`agentos_json_decision_v1.json`, `zen_agent_tool_call_v1.json`) and dual-host-style `wiremock` end-to-end integration tests.
+- **CI upgrade**:
+  - Removed `-A clippy::result_large_err` from `.github/workflows/ci.yml` and added `taiyi-llm-observe --no-default-features` check & test steps.
+
+### Changed
+- Boxed `LlmError::Provider(Box<LlmProviderError>)` (`size_of::<LlmError>() <= 40`), preserving 1-hop `std::error::Error::source()` semantics and eliminating `clippy::result_large_err` workspace-wide.
+- Replaced unmaintained `serde_yaml = "0.9"` with `serde_yaml_ng = "0.10"` behind `taiyi-llm-config::parse_runtime_config_yaml_checked` (reporting line/column only without echoing raw YAML values).
+- Bumped all 7 workspace crates to `0.5.0`.
+
+### Removed
+- Removed deprecated `taiyi-llm-config::parse_runtime_config_yaml`.
+
+### Migration Notes
+- **Rust source compatibility (`taiyi-llm-core` / `taiyi-llm-catalog`)**:
+  - Update direct `match LlmError::Provider { .. }` patterns to `LlmError::Provider(err)` (or use `err.as_provider()` / `err.failure_kind()` / `err.retry_after_ms()`). Existing `LlmError::provider(...)` constructor calls remain compatible.
+  - Add `..Default::default()` to hand-written struct literals for `LlmRequest`, `LlmUsage`, `LlmRequestMetadata`, `ModelCost`, `CostEstimate`, `ModelCapabilities`, and `CapabilityRequirement`.
+  - Add arms for `LlmResponseFormat::JsonSchema { .. }` and `UnsupportedCapabilityReason::{StructuredOutputsUnsupported, ReasoningUnsupported, PromptCachingUnsupported}` in exhaustive matches.
+- **`taiyi-llm-config` YAML feature**:
+  - Replace any remaining `parse_runtime_config_yaml` calls with `parse_runtime_config_yaml_checked`.
+  - `RuntimeConfigError::ParseError { message }` no longer forwards raw `serde_yaml` error text; it now returns only line/column info (`"invalid YAML runtime config at line X column Y"` or `"invalid YAML runtime config"`).
+- **Behavioral changes (`taiyi-llm-adapters`)**:
+  - Anthropic `LlmUsage::input_tokens` (and `total_tokens`) is now normalized to include `cache_read_input_tokens` + `cache_creation_input_tokens`; remove any host-side cache addition to avoid double-counting.
+  - Pre-flight request validation is stricter and fails fast with `LlmError::Unsupported` for invalid `temperature`, `top_p`, `stop_sequences`, `tool_choice`, `JsonSchema`, OpenAI `seed > i64::MAX`, and Anthropic `JsonSchema`/`seed`.
+- **Backward compatibility**:
+  - Legacy JSON/YAML runtime configs, legacy `ModelCatalog` JSON fixtures, and unconfigured `ReliableLlmDriver` behavior remain 100% compatible.
+
 ## [0.4.8] - 2026-12-31
 
 ### Added
