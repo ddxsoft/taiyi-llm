@@ -97,7 +97,7 @@ pub fn estimate_model_cost(
     Ok(CostEstimate {
         input_cost_microunits,
         output_cost_microunits,
-        total_cost_microunits: input_cost_microunits + output_cost_microunits,
+        total_cost_microunits: input_cost_microunits.saturating_add(output_cost_microunits),
         currency: input_price.currency.clone(),
         effective_date: cost.effective_date.clone(),
         source: cost.source.clone(),
@@ -107,7 +107,8 @@ pub fn estimate_model_cost(
 fn price_tokens(price: &TokenPrice, tokens: u32) -> u64 {
     match price.unit {
         TokenPriceUnit::PerMillionTokens => {
-            price.amount_microunits.saturating_mul(tokens as u64) / 1_000_000
+            let microunits = u128::from(price.amount_microunits) * u128::from(tokens) / 1_000_000;
+            u64::try_from(microunits).unwrap_or(u64::MAX)
         }
     }
 }

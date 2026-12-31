@@ -426,3 +426,119 @@ async fn complete_with_anthropic_stop_reason(reason: Option<&str>) -> Option<Llm
         .unwrap()
         .finish_reason
 }
+
+#[tokio::test]
+async fn merges_consecutive_tool_messages_into_single_user_message() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_json(serde_json::json!({
+            "model": "claude-test",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "tool_use", "id": "toolu_1", "name": "a", "input": {} },
+                        { "type": "tool_use", "id": "toolu_2", "name": "b", "input": {} }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "tool_result", "tool_use_id": "toolu_1", "content": "res-1" },
+                        { "type": "tool_result", "tool_use_id": "toolu_2", "content": "res-2" }
+                    ]
+                }
+            ],
+            "max_tokens": 1024
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "content": [{ "type": "text", "text": "merged ok" }],
+            "stop_reason": "end_turn"
+        })))
+        .mount(&server)
+        .await;
+
+    let req = LlmRequest {
+        messages: vec![
+            LlmMessage::Assistant {
+                content: None,
+                tool_calls: vec![
+                    taiyi_llm_core::LlmToolCall {
+                        id: "toolu_1".to_string(),
+                        name: "a".to_string(),
+                        arguments_json: serde_json::json!({}),
+                    },
+                    taiyi_llm_core::LlmToolCall {
+                        id: "toolu_2".to_string(),
+                        name: "b".to_string(),
+                        arguments_json: serde_json::json!({}),
+                    },
+                ],
+            },
+            LlmMessage::Tool {
+                tool_call_id: "toolu_1".to_string(),
+                content: vec![LlmContentBlock::Text("res-1".to_string())],
+            },
+            LlmMessage::Tool {
+                tool_call_id: "toolu_2".to_string(),
+                content: vec![LlmContentBlock::Text("res-2".to_string())],
+            },
+        ],
+        ..empty_request()
+    };
+
+    let response = test_driver(&server, None).complete(req).await.unwrap();
+    assert_eq!(
+        response.message.content,
+        vec![LlmContentBlock::Text("merged ok".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn maps_anthropic_thinking_and_redacted_thinking_blocks() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "content": [
+                { "type": "thinking", "thinking": "step 1" },
+                { "type": "redacted_thinking", "data": "opaque" },
+                { "type": "text", "text": "final answer" }
+            ],
+            "stop_reason": "end_turn"
+        })))
+        .mount(&server)
+        .await;
+
+    let response = test_driver(&server, None)
+        .complete(empty_request())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        response.message.content,
+        vec![
+            LlmContentBlock::Thinking("step 1".to_string()),
+            LlmContentBlock::Text("final answer".to_string()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rejects_json_object_response_format_without_network() {
+    let driver = AnthropicDriver::new(AnthropicDriverConfig {
+        provider_id: "test-anthropic".to_string(),
+        base_url: "http://127.0.0.1:1".to_string(),
+        model: "claude-test".to_string(),
+        api_key: None,
+        anthropic_version: "2023-06-01".to_string(),
+        timeout_ms: 500,
+        response_excerpt_chars: 512,
+    });
+    let mut req = empty_request();
+    req.response_format = Some(taiyi_llm_core::LlmResponseFormat::JsonObject);
+
+    let err = driver.complete(req).await.unwrap_err();
+    assert!(matches!(err, LlmError::Unsupported { .. }));
+}

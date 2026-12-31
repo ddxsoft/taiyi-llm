@@ -19,7 +19,10 @@ pub use cost::{
     TokenPrice, TokenPriceUnit,
 };
 pub use error::CatalogError;
-pub use loader::{load_model_catalog_json_file, parse_model_catalog_json};
+pub use loader::{
+    load_and_validate_model_catalog_json_file, load_model_catalog_json_file,
+    parse_model_catalog_json,
+};
 pub use model::{ModelCapabilities, ModelCatalogEntry, ModelModality};
 pub use provider::{ModelCatalog, ProviderCatalogEntry, ProviderKind};
 pub use route_selection::{

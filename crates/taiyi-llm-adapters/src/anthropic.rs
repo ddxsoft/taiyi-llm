@@ -72,7 +72,7 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
         &self,
         req: taiyi_llm_core::LlmRequest,
     ) -> Result<taiyi_llm_core::LlmResponse, taiyi_llm_core::LlmError> {
-        crate::sse::validate_request(&req)?;
+        validate_anthropic_request(&req)?;
         let timeout = req
             .metadata
             .timeout_override_ms
@@ -100,7 +100,7 @@ impl taiyi_llm_core::LlmDriver for AnthropicDriver {
                 status: None,
                 body_excerpt: None,
                 retry_after_ms: None,
-                source: Some(Box::new(err)),
+                source: Some(Box::new(err.without_url())),
             })?;
         let status = response.status();
         let retry_after = response
@@ -184,11 +184,7 @@ impl AnthropicDriver {
         req: taiyi_llm_core::LlmRequest,
         stream: bool,
     ) -> serde_json::Value {
-        let messages = req
-            .messages
-            .into_iter()
-            .map(anthropic_message)
-            .collect::<Vec<_>>();
+        let messages = anthropic_messages(req.messages);
 
         let mut body = serde_json::json!({
             "model": self.config.model,
@@ -223,7 +219,7 @@ impl AnthropicDriver {
         self,
         req: taiyi_llm_core::LlmRequest,
     ) -> Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, LlmError>> + Send + 'static>> {
-        if let Err(err) = crate::sse::validate_request(&req) {
+        if let Err(err) = validate_anthropic_request(&req) {
             return Box::pin(stream::once(async move { Err(err) }));
         }
         let timeout = req
@@ -252,7 +248,7 @@ impl AnthropicDriver {
                     status: None,
                     body_excerpt: None,
                     retry_after_ms: None,
-                    source: Some(Box::new(err)),
+                    source: Some(Box::new(err.without_url())),
                 })
             })),
         }
@@ -329,6 +325,10 @@ struct AnthropicMessageResponse {
 enum AnthropicContentBlock {
     #[serde(rename = "text")]
     Text { text: String },
+    #[serde(rename = "thinking")]
+    Thinking { thinking: String },
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking {},
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -401,6 +401,10 @@ struct AnthropicStreamError {
 enum AnthropicStreamContentBlock {
     #[serde(rename = "text")]
     Text {},
+    #[serde(rename = "thinking")]
+    Thinking {},
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking {},
     #[serde(rename = "tool_use")]
     ToolUse { id: String, name: String },
 }
@@ -409,9 +413,13 @@ enum AnthropicStreamContentBlock {
 #[serde(tag = "type")]
 enum AnthropicStreamContentDelta {
     #[serde(rename = "text_delta")]
-    TextDelta { text: String },
+    Text { text: String },
+    #[serde(rename = "thinking_delta")]
+    Thinking { thinking: String },
+    #[serde(rename = "signature_delta")]
+    Signature {},
     #[serde(rename = "input_json_delta")]
-    InputJsonDelta { partial_json: String },
+    InputJson { partial_json: String },
 }
 
 #[derive(Debug, Default)]
@@ -435,6 +443,10 @@ impl AnthropicMessageResponse {
                 AnthropicContentBlock::Text { text } => {
                     content.push(taiyi_llm_core::LlmContentBlock::Text(text));
                 }
+                AnthropicContentBlock::Thinking { thinking } => {
+                    content.push(taiyi_llm_core::LlmContentBlock::Thinking(thinking));
+                }
+                AnthropicContentBlock::RedactedThinking {} => {}
                 AnthropicContentBlock::ToolUse { id, name, input } => {
                     let arguments_json =
                         validate_tool_input(input, &provider_id, &model, &body_excerpt)?;
@@ -491,6 +503,57 @@ fn validate_tool_input(
         Some(body_excerpt.to_string()),
         None,
     ))
+}
+
+fn validate_anthropic_request(req: &taiyi_llm_core::LlmRequest) -> Result<(), LlmError> {
+    crate::sse::validate_request(req)?;
+    if matches!(
+        req.response_format,
+        Some(taiyi_llm_core::LlmResponseFormat::JsonObject)
+    ) {
+        return Err(LlmError::unsupported(
+            "json_object response_format is not supported by the anthropic adapter",
+        ));
+    }
+    Ok(())
+}
+
+fn anthropic_messages(messages: Vec<taiyi_llm_core::LlmMessage>) -> Vec<serde_json::Value> {
+    let mut output = Vec::with_capacity(messages.len());
+    let mut pending_tool_results: Vec<serde_json::Value> = Vec::new();
+
+    for message in messages {
+        match message {
+            taiyi_llm_core::LlmMessage::Tool {
+                tool_call_id,
+                content,
+            } => {
+                pending_tool_results.push(serde_json::json!({
+                    "type": "tool_result",
+                    "tool_use_id": tool_call_id,
+                    "content": text_from_blocks(&content),
+                }));
+            }
+            other => {
+                if !pending_tool_results.is_empty() {
+                    output.push(serde_json::json!({
+                        "role": "user",
+                        "content": std::mem::take(&mut pending_tool_results),
+                    }));
+                }
+                output.push(anthropic_message(other));
+            }
+        }
+    }
+
+    if !pending_tool_results.is_empty() {
+        output.push(serde_json::json!({
+            "role": "user",
+            "content": pending_tool_results,
+        }));
+    }
+
+    output
 }
 
 fn anthropic_message(message: taiyi_llm_core::LlmMessage) -> serde_json::Value {
@@ -621,12 +684,16 @@ impl crate::sse::Parser for AnthropicParser {
                 events.push(Ok(LlmStreamEvent::ToolCallStart { id, name }));
             }
             AnthropicStreamEvent::ContentBlockDelta {
-                delta: AnthropicStreamContentDelta::TextDelta { text },
+                delta: AnthropicStreamContentDelta::Text { text },
                 ..
             } if !text.is_empty() => events.push(Ok(LlmStreamEvent::TextDelta(text))),
             AnthropicStreamEvent::ContentBlockDelta {
+                delta: AnthropicStreamContentDelta::Thinking { thinking },
+                ..
+            } if !thinking.is_empty() => events.push(Ok(LlmStreamEvent::ThinkingDelta(thinking))),
+            AnthropicStreamEvent::ContentBlockDelta {
                 index,
-                delta: AnthropicStreamContentDelta::InputJsonDelta { partial_json },
+                delta: AnthropicStreamContentDelta::InputJson { partial_json },
             } if !partial_json.is_empty() => {
                 if let Some(id) = self.tools.ids_by_index.get(&index).cloned() {
                     events.push(Ok(LlmStreamEvent::ToolCallArgumentsDelta {

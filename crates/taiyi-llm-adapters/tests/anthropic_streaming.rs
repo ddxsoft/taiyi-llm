@@ -394,3 +394,71 @@ async fn maps_anthropic_stream_without_message_stop_to_transient_error() {
 
     assert_eq!(*kind, LlmFailureKind::Transient);
 }
+
+#[tokio::test]
+async fn maps_anthropic_thinking_deltas_and_signature_deltas() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "event: message_start\n\
+             data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n\
+             event: content_block_start\n\
+             data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n\
+             event: content_block_delta\n\
+             data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n\
+             event: content_block_delta\n\
+             data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig\"}}\n\n\
+             event: content_block_stop\n\
+             data: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
+             event: content_block_start\n\
+             data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n\
+             event: content_block_delta\n\
+             data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n\
+             event: message_delta\n\
+             data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n\
+             event: message_stop\n\
+             data: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let events = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::Usage(LlmUsage {
+                input_tokens: Some(5),
+                output_tokens: Some(0),
+                total_tokens: Some(5),
+            }),
+            LlmStreamEvent::ThinkingDelta("plan".to_string()),
+            LlmStreamEvent::TextDelta("ok".to_string()),
+            LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::Stop),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rejects_streaming_json_object_response_format_without_network() {
+    let driver = AnthropicDriver::new(AnthropicDriverConfig {
+        provider_id: "test-anthropic".to_string(),
+        base_url: "http://127.0.0.1:1".to_string(),
+        model: "claude-test".to_string(),
+        api_key: None,
+        anthropic_version: "2023-06-01".to_string(),
+        timeout_ms: 500,
+        response_excerpt_chars: 512,
+    });
+    let mut req = empty_request();
+    req.response_format = Some(taiyi_llm_core::LlmResponseFormat::JsonObject);
+
+    let err = collect_stream(&driver, req).await.unwrap_err();
+    assert!(matches!(err, LlmError::Unsupported { .. }));
+}

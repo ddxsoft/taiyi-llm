@@ -99,7 +99,7 @@ impl taiyi_llm_core::LlmDriver for OpenAiCompatibleDriver {
                 status: None,
                 body_excerpt: None,
                 retry_after_ms: None,
-                source: Some(Box::new(err)),
+                source: Some(Box::new(err.without_url())),
             })?;
         let status = response.status();
         let retry_after = response
@@ -325,7 +325,7 @@ impl OpenAiCompatibleDriver {
                     status: None,
                     body_excerpt: None,
                     retry_after_ms: None,
-                    source: Some(Box::new(err)),
+                    source: Some(Box::new(err.without_url())),
                 })
             })),
         }
@@ -592,6 +592,7 @@ struct OpenAiParser {
     started: bool,
     done: bool,
     saw_end: bool,
+    pending_finish_reason: Option<taiyi_llm_core::LlmFinishReason>,
     tools: OpenAiStreamToolState,
 }
 impl crate::sse::Parser for OpenAiParser {
@@ -602,11 +603,17 @@ impl crate::sse::Parser for OpenAiParser {
     ) -> Vec<Result<LlmStreamEvent, LlmError>> {
         if data.trim() == "[DONE]" {
             self.done = true;
-            return if self.saw_end {
-                vec![]
-            } else {
-                vec![Err(self.eof(cx))]
-            };
+            if !self.saw_end {
+                return vec![Err(self.eof(cx))];
+            }
+            let mut events = Vec::new();
+            for id in std::mem::take(&mut self.tools.open_ids) {
+                events.push(Ok(LlmStreamEvent::ToolCallEnd { id }));
+            }
+            events.push(Ok(LlmStreamEvent::MessageEnd {
+                finish_reason: self.pending_finish_reason.take(),
+            }));
+            return events;
         }
         let chunk: OpenAiStreamChunk = match serde_json::from_str(data) {
             Ok(chunk) => chunk,
@@ -656,16 +663,12 @@ impl crate::sse::Parser for OpenAiParser {
                     }
                 }
             }
-            if matches!(choice.finish_reason.as_deref(), Some("tool_calls")) {
+            if let Some(reason) = choice.finish_reason {
                 for id in std::mem::take(&mut self.tools.open_ids) {
                     events.push(Ok(LlmStreamEvent::ToolCallEnd { id }));
                 }
-            }
-            if let Some(reason) = choice.finish_reason {
                 self.saw_end = true;
-                events.push(Ok(LlmStreamEvent::MessageEnd {
-                    finish_reason: Some(openai_finish_reason(reason)),
-                }));
+                self.pending_finish_reason = Some(openai_finish_reason(reason));
             }
         }
 

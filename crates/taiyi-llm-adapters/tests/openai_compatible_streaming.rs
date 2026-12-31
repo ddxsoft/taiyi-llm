@@ -306,3 +306,77 @@ async fn maps_stream_without_done_or_message_end_to_transient_error() {
 
     assert_eq!(*kind, LlmFailureKind::Transient);
 }
+
+#[tokio::test]
+async fn emits_trailing_usage_before_message_end_on_openai_wire_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":null}]}\n\n\
+             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+             data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"total_tokens\":20}}\n\n\
+             data: [DONE]\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let events = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::TextDelta("done".to_string()),
+            LlmStreamEvent::Usage(LlmUsage {
+                input_tokens: Some(12),
+                output_tokens: Some(8),
+                total_tokens: Some(20),
+            }),
+            LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::Stop),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn closes_open_tool_calls_when_stream_finishes_with_length() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]},\"finish_reason\":null}]}\n\n\
+             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n\
+             data: [DONE]\n\n",
+        ))
+        .mount(&server)
+        .await;
+
+    let events = collect_stream(&test_driver(&server, None), empty_request())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        events,
+        vec![
+            LlmStreamEvent::MessageStart,
+            LlmStreamEvent::ToolCallStart {
+                id: "call-1".to_string(),
+                name: "read_file".to_string(),
+            },
+            LlmStreamEvent::ToolCallArgumentsDelta {
+                id: "call-1".to_string(),
+                delta: "{\"path\":".to_string(),
+            },
+            LlmStreamEvent::ToolCallEnd {
+                id: "call-1".to_string(),
+            },
+            LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::Length),
+            },
+        ]
+    );
+}

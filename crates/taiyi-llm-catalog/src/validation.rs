@@ -105,19 +105,10 @@ fn validate_metadata(metadata: &BTreeMap<String, String>) -> Result<(), CatalogE
 }
 
 fn validate_token_price(
-    field_prefix: &'static str,
+    _field_prefix: &'static str,
     price: Option<&crate::TokenPrice>,
 ) -> Result<(), CatalogError> {
     if let Some(price) = price {
-        if price.amount_microunits == 0 {
-            return Err(CatalogError::InvalidCostMetadata {
-                field: match field_prefix {
-                    "cost.input_token_price" => "cost.input_token_price.amount_microunits",
-                    "cost.output_token_price" => "cost.output_token_price.amount_microunits",
-                    _ => "cost.token_price.amount_microunits",
-                },
-            });
-        }
         validate_required("cost.token_price.currency", &price.currency)?;
     }
     Ok(())

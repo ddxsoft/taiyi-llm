@@ -1,5 +1,8 @@
 # taiyi-llm
 
+[![CI](https://github.com/ddxsoft/taiyi-llm/actions/workflows/ci.yml/badge.svg)](https://github.com/ddxsoft/taiyi-llm/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+
 `taiyi-llm` 是 Taiyi 生态下的共享 LLM provider runtime（Rust workspace）。它为 **AgentOS** 与 **zen-agent** 提供统一的传输契约、HTTP adapter、凭证池与 fallback/retry，**不**替代宿主侧的 `ModelRunner` / `ChatModelPort`。
 
 ## Crates
@@ -28,15 +31,16 @@
 ## 开发与验证
 
 ```powershell
-cargo test --workspace --all-features --locked --offline --jobs 1
+cargo test --workspace --all-features --locked
+cargo clippy --workspace --all-targets --all-features -- -D warnings -A clippy::result_large_err
 cargo fmt --all -- --check
 ```
 
-当前候选说明见 [v0.4.5 版本说明](docs/architecture/v0.4.5/2026-10-27-v0.4.5-release-notes.md)，测试与宿主兼容证据见 [候选验证](docs/operations/v0.4.5-release-validation.md)。离线验证需要事先备齐锁定依赖。
+变更历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 版本
 
-当前五个 workspace 包版本统一为已发布的 [`v0.4.6`](https://github.com/ddxsoft/taiyi-llm/releases/tag/v0.4.6)。本版增加默认关闭的单 driver 调用并发上限，并累计包含可选凭证冷却，见 [版本说明](docs/architecture/v0.4.6/2026-10-27-v0.4.6-release-notes.md)。AgentOS 与 zen-agent 的原工作区均已升级五包正式 Git 依赖至 `v0.4.6`，累计完成 v0.4.4 契约迁移，见 [发布与宿主升级验证](docs/operations/v0.4.6-host-upgrade-validation.md)。用法见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
+当前五个 workspace 包版本统一为 `0.4.7`（前序正式发布为 [`v0.4.6`](https://github.com/ddxsoft/taiyi-llm/releases/tag/v0.4.6)）。`v0.4.7` 聚焦协议正确性、安全脱敏与公开仓库基建加固；`v0.4.6` 发布与宿主升级记录见 [v0.4.6 版本说明](docs/architecture/v0.4.6/2026-10-27-v0.4.6-release-notes.md) 与 [宿主升级验证](docs/operations/v0.4.6-host-upgrade-validation.md)。用法见 [宿主接入指南](docs/operations/host-dependency-and-integration.md)。
 
 ## 运行行为
 
@@ -54,5 +58,9 @@ cargo fmt --all -- --check
 - 结构化 `Retry-After` 不超过 `max_backoff_ms` 时，与本地退避取较大值等待；超过上限则只跳过本请求的该路由，无后继时保留原错误。同路由换凭证也遵守等待。默认上限仍为 100 ms；启用凭证冷却不会绕过该限制。
 - 默认 fallback sink 不保存事件历史；需要记录时显式注入 `event_sink(...)`。`RecordingFallbackEventSink` 完整保存历史，适合测试和有限诊断，长期保留策略由宿主负责。
 - HTTP 默认累计响应预算仍为 1 MiB；长流须按宿主输出预算显式配置。`timeout_override_ms` 仍是单次尝试超时。
-- 成本排序要求已计价候选使用同一币种；关闭成本排序时保持调用者顺序。
-- 当前 HTTP 适配器支持文本和工具调用。图片请求会返回 `Unsupported`；Ollama 专用适配器、扩展 thinking 等能力留待后续版本。
+- 成本排序要求已计价候选使用同一币种（允许 `0` 微单位定价以支持本地/免费模型）；关闭成本排序时保持调用者顺序。
+- 当前 HTTP 适配器支持文本、工具调用（Anthropic 自动合并连续 `Tool` 消息为单条 `user` `tool_result` 消息）与 Anthropic `thinking` 块解析。图片请求与 Anthropic `JsonObject` 均会显式返回 `Unsupported`；Ollama 专用适配器留待后续版本。
+
+## 许可证
+
+本项目采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双重许可。

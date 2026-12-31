@@ -133,7 +133,11 @@ async fn explicit_policy_overrides_default_for_both_protocols_and_handles_zero()
                     policy,
                 ))
             };
-            let result = d.complete(request()).await;
+            let mut req = request();
+            if anthropic {
+                req.response_format = None;
+            }
+            let result = d.complete(req).await;
             assert_eq!(result.is_ok(), limit == 4096);
         }
     }

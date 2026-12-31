@@ -140,3 +140,42 @@ fn streaming_timeout_and_provider_error_statuses_remain_retryable() {
         LlmFailureKind::ProviderOverloaded
     );
 }
+
+#[test]
+fn preserves_auth_rate_limit_and_server_status_when_body_mentions_schema() {
+    assert_eq!(
+        classify_provider_error(
+            401,
+            None,
+            r#"{"error":"invalid token for schema endpoint"}"#
+        ),
+        LlmFailureKind::AuthRejected
+    );
+    assert_eq!(
+        classify_provider_error(
+            429,
+            Some("3"),
+            r#"{"error":"rate limit on schema request"}"#
+        ),
+        LlmFailureKind::RateLimited {
+            retry_after_ms: Some(3_000),
+        }
+    );
+    assert_eq!(
+        classify_provider_error(500, None, r#"{"error":"internal schema validator crash"}"#),
+        LlmFailureKind::Transient
+    );
+}
+
+#[test]
+fn redacts_quoted_bearer_tokens_and_additional_key_prefixes() {
+    let body = r#"{"msg":"rejected Bearer tok-secret-123 and gsk_groq123 xai-key456 AIzaGoogle789 hf_token000"}"#;
+    let excerpt = bounded_body_excerpt(body, 256);
+
+    assert!(!excerpt.contains("tok-secret-123"), "{excerpt}");
+    assert!(!excerpt.contains("gsk_groq123"), "{excerpt}");
+    assert!(!excerpt.contains("xai-key456"), "{excerpt}");
+    assert!(!excerpt.contains("AIzaGoogle789"), "{excerpt}");
+    assert!(!excerpt.contains("hf_token000"), "{excerpt}");
+    assert!(excerpt.contains("Bearer [REDACTED]"), "{excerpt}");
+}

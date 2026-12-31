@@ -18,27 +18,56 @@ pub fn classify_provider_error(
 ) -> LlmFailureKind {
     let body = body.to_ascii_lowercase();
 
-    if contains_any(
-        &body,
+    match status {
+        401 | 403 => LlmFailureKind::AuthRejected,
+        429 => {
+            if is_quota_exceeded(&body) {
+                LlmFailureKind::QuotaExceeded
+            } else {
+                LlmFailureKind::RateLimited {
+                    retry_after_ms: parse_retry_after_ms(retry_after),
+                }
+            }
+        }
+        408 | 500 | 502 | 504 => LlmFailureKind::Transient,
+        503 | 529 => LlmFailureKind::ProviderOverloaded,
+        400..=499 => {
+            if is_context_overflow(&body) {
+                LlmFailureKind::ContextOverflow
+            } else if is_quota_exceeded(&body) {
+                LlmFailureKind::QuotaExceeded
+            } else if is_schema_mismatch(&body) {
+                LlmFailureKind::SchemaMismatch
+            } else {
+                LlmFailureKind::InvalidRequest
+            }
+        }
+        _ => LlmFailureKind::NonRetryable,
+    }
+}
+
+fn is_context_overflow(body: &str) -> bool {
+    contains_any(
+        body,
         &[
             "context length",
             "context_length",
             "maximum context",
             "too many tokens",
         ],
-    ) {
-        return LlmFailureKind::ContextOverflow;
-    }
+    )
+}
 
-    if contains_any(
-        &body,
+fn is_quota_exceeded(body: &str) -> bool {
+    contains_any(
+        body,
         &["quota exceeded", "insufficient quota", "billing hard limit"],
-    ) {
-        return LlmFailureKind::QuotaExceeded;
-    }
+    )
+}
 
-    if contains_any(
-        &body,
+fn is_schema_mismatch(body: &str) -> bool {
+    contains_any(
+        body,
         &[
             "schema",
             "input_schema",
@@ -46,20 +75,7 @@ pub fn classify_provider_error(
             "invalid tool",
             "tool_use input",
         ],
-    ) {
-        return LlmFailureKind::SchemaMismatch;
-    }
-
-    match status {
-        401 | 403 => LlmFailureKind::AuthRejected,
-        429 => LlmFailureKind::RateLimited {
-            retry_after_ms: parse_retry_after_ms(retry_after),
-        },
-        408 | 500 | 502 | 504 => LlmFailureKind::Transient,
-        503 | 529 => LlmFailureKind::ProviderOverloaded,
-        400..=499 => LlmFailureKind::InvalidRequest,
-        _ => LlmFailureKind::NonRetryable,
-    }
+    )
 }
 
 pub fn bounded_body_excerpt(body: &str, max_chars: usize) -> String {
@@ -72,7 +88,9 @@ fn contains_any(value: &str, needles: &[&str]) -> bool {
 
 fn redact_secrets(value: &str) -> String {
     let mut redacted = value.to_string();
-    redacted = redact_prefixed_token(&redacted, "sk-");
+    for prefix in ["sk-", "gsk_", "xai-", "AIza", "hf_"] {
+        redacted = redact_prefixed_token(&redacted, prefix);
+    }
     redacted = redact_bearer_tokens(&redacted);
 
     if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&redacted) {
@@ -121,26 +139,49 @@ fn is_secret_delimiter(ch: char) -> bool {
 
 fn redact_bearer_tokens(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
-    let mut words = value.split_whitespace().peekable();
+    let mut index = 0;
 
-    while let Some(word) = words.next() {
-        if word.eq_ignore_ascii_case("Bearer") {
-            output.push_str("Bearer [REDACTED]");
-            let _ = words.next();
-        } else {
-            output.push_str(word);
+    while index < value.len() {
+        let at_word_boundary = index == 0
+            || value[..index]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| is_secret_delimiter(ch) || matches!(ch, ':' | '='));
+
+        let rest = &value[index..];
+        if at_word_boundary
+            && rest.len() > 6
+            && rest.is_char_boundary(6)
+            && rest[..6].eq_ignore_ascii_case("bearer")
+        {
+            let after_bearer = &rest[6..];
+            let ws_len = after_bearer
+                .bytes()
+                .take_while(|b| b.is_ascii_whitespace())
+                .count();
+            if ws_len > 0 {
+                output.push_str("Bearer [REDACTED]");
+                index += 6 + ws_len;
+                while index < value.len() {
+                    let ch = value[index..]
+                        .chars()
+                        .next()
+                        .expect("index is within string bounds");
+                    if is_secret_delimiter(ch) {
+                        break;
+                    }
+                    index += ch.len_utf8();
+                }
+                continue;
+            }
         }
 
-        if words.peek().is_some() {
-            output.push(' ');
-        }
+        let ch = rest.chars().next().expect("index is within string bounds");
+        output.push(ch);
+        index += ch.len_utf8();
     }
 
-    if output.is_empty() {
-        value.to_string()
-    } else {
-        output
-    }
+    output
 }
 
 fn redact_json_secrets(value: &mut serde_json::Value) {
@@ -183,6 +224,6 @@ fn matches_secret_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     matches!(
         key.as_str(),
-        "api_key" | "authorization" | "x-api-key" | "raw_chunk"
+        "api_key" | "authorization" | "x-api-key" | "raw_chunk" | "access_token" | "secret"
     )
 }

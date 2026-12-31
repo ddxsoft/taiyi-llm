@@ -1,4 +1,16 @@
-use taiyi_llm_catalog::{load_model_catalog_json_file, parse_model_catalog_json, ProviderKind};
+use std::path::Path;
+
+use taiyi_llm_catalog::{
+    load_and_validate_model_catalog_json_file, load_model_catalog_json_file,
+    parse_model_catalog_json, CatalogError, ProviderKind,
+};
+
+fn workspace_fixture(rel: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join(rel)
+}
 
 #[test]
 fn parses_catalog_json_string() {
@@ -17,9 +29,29 @@ fn parses_catalog_json_string() {
 
 #[test]
 fn loads_catalog_json_file() {
-    let catalog = load_model_catalog_json_file("examples/catalog/openai_compatible.json").unwrap();
+    let catalog =
+        load_model_catalog_json_file(workspace_fixture("examples/catalog/openai_compatible.json"))
+            .unwrap();
 
     assert_eq!(catalog.providers[0].models.len(), 1);
+}
+
+#[test]
+fn loads_and_validates_catalog_json_file() {
+    let catalog = load_and_validate_model_catalog_json_file(workspace_fixture(
+        "examples/catalog/openai_compatible.json",
+    ))
+    .unwrap();
+
+    assert_eq!(catalog.providers[0].models.len(), 1);
+}
+
+#[test]
+fn does_not_fallback_to_compile_time_workspace_path_for_relative_file() {
+    let error =
+        load_model_catalog_json_file("examples/catalog/openai_compatible.json").unwrap_err();
+
+    assert!(matches!(error, CatalogError::ReadFile { .. }));
 }
 
 #[test]

@@ -172,11 +172,11 @@ fn rejects_cost_with_missing_effective_date() {
 }
 
 #[test]
-fn rejects_zero_token_price() {
-    let mut entry = provider("static", "model");
+fn allows_zero_token_price_for_local_or_free_models() {
+    let mut entry = provider("ollama", "llama3");
     entry.models[0].cost = Some(ModelCost {
         input_token_price: Some(usd_price(0)),
-        output_token_price: Some(usd_price(200)),
+        output_token_price: Some(usd_price(0)),
         effective_date: "2026-06-02".to_string(),
         source: None,
     });
@@ -184,13 +184,7 @@ fn rejects_zero_token_price() {
         providers: vec![entry],
     };
 
-    let error = validate_model_catalog(&catalog).unwrap_err();
-
-    assert!(matches!(
-        error,
-        CatalogError::InvalidCostMetadata { field }
-            if field == "cost.input_token_price.amount_microunits"
-    ));
+    assert!(validate_model_catalog(&catalog).is_ok());
 }
 
 #[test]
