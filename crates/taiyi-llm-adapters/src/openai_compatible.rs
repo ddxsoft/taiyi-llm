@@ -278,16 +278,41 @@ impl OpenAiCompatibleDriver {
                     if let Some(blocks) = content.as_deref() {
                         media::validate_no_images(blocks, "assistant message")?;
                     }
-                    let content = content
-                        .as_ref()
-                        .map(|content| {
-                            serde_json::Value::String(http_common::text_from_blocks(content))
-                        })
-                        .unwrap_or(serde_json::Value::Null);
+                    let mut text_parts = Vec::new();
+                    let mut thinking_parts = Vec::new();
+                    if let Some(blocks) = content.as_deref() {
+                        for block in blocks {
+                            match block {
+                                taiyi_llm_core::LlmContentBlock::Text(text) => {
+                                    text_parts.push(text.as_str());
+                                }
+                                taiyi_llm_core::LlmContentBlock::Thinking(thinking)
+                                    if !thinking.is_empty() =>
+                                {
+                                    thinking_parts.push(thinking.as_str());
+                                }
+                                taiyi_llm_core::LlmContentBlock::Thinking(_)
+                                | taiyi_llm_core::LlmContentBlock::Image { .. } => {}
+                            }
+                        }
+                    }
+                    let content = if text_parts.is_empty() {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::Value::String(text_parts.join("\n"))
+                    };
                     let mut msg = serde_json::json!({
                         "role": "assistant",
                         "content": content,
                     });
+                    if !thinking_parts.is_empty() {
+                        msg.as_object_mut()
+                            .expect("assistant message is an object")
+                            .insert(
+                                "reasoning_content".to_string(),
+                                serde_json::Value::String(thinking_parts.join("\n")),
+                            );
+                    }
                     if !tool_calls.is_empty() {
                         msg.as_object_mut()
                             .expect("assistant message is an object")
@@ -791,5 +816,94 @@ impl crate::sse::Parser for OpenAiParser {
             taiyi_llm_core::LlmFailureKind::Transient,
             "openai-compatible stream ended before completion marker",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taiyi_llm_core::{LlmContentBlock, LlmMessage, LlmRequest, LlmToolCall};
+
+    fn test_driver() -> OpenAiCompatibleDriver {
+        OpenAiCompatibleDriver::new(OpenAiCompatibleDriverConfig {
+            provider_id: "deepseek".to_string(),
+            base_url: "https://api.deepseek.com".to_string(),
+            model: "deepseek-flash".to_string(),
+            api_key: None,
+            timeout_ms: 10_000,
+            response_excerpt_chars: 256,
+        })
+    }
+
+    #[test]
+    fn assistant_thinking_blocks_serialize_to_reasoning_content_not_content() {
+        let driver = test_driver();
+        let req = LlmRequest {
+            messages: vec![
+                LlmMessage::User {
+                    content: vec![LlmContentBlock::Text("search docs".to_string())],
+                },
+                LlmMessage::Assistant {
+                    content: Some(vec![LlmContentBlock::Thinking(
+                        "I should call web search.".to_string(),
+                    )]),
+                    tool_calls: vec![LlmToolCall {
+                        id: "call_1".to_string(),
+                        name: "native_web_search".to_string(),
+                        arguments_json: serde_json::json!({"query": "tavily"}),
+                    }],
+                },
+            ],
+            ..Default::default()
+        };
+
+        let body = driver.request_body(req).expect("request body");
+        let assistant = &body["messages"][1];
+        assert_eq!(assistant["role"], "assistant");
+        assert!(assistant["content"].is_null(), "content must remain null");
+        assert_eq!(assistant["reasoning_content"], "I should call web search.");
+        assert_eq!(assistant["tool_calls"][0]["id"], "call_1");
+    }
+
+    #[test]
+    fn assistant_thinking_and_text_blocks_serialize_separately() {
+        let driver = test_driver();
+        let req = LlmRequest {
+            messages: vec![LlmMessage::Assistant {
+                content: Some(vec![
+                    LlmContentBlock::Thinking("step 1".to_string()),
+                    LlmContentBlock::Text("final answer".to_string()),
+                ]),
+                tool_calls: vec![],
+            }],
+            ..Default::default()
+        };
+
+        let body = driver.request_body(req).expect("request body");
+        let assistant = &body["messages"][0];
+        assert_eq!(assistant["reasoning_content"], "step 1");
+        assert_eq!(assistant["content"], "final answer");
+        assert!(assistant.get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn assistant_without_thinking_omits_reasoning_content() {
+        let driver = test_driver();
+        let req = LlmRequest {
+            messages: vec![LlmMessage::Assistant {
+                content: None,
+                tool_calls: vec![LlmToolCall {
+                    id: "call_1".to_string(),
+                    name: "native_web_search".to_string(),
+                    arguments_json: serde_json::json!({"query": "tavily"}),
+                }],
+            }],
+            ..Default::default()
+        };
+
+        let body = driver.request_body(req).expect("request body");
+        let assistant = &body["messages"][0];
+        assert!(assistant.get("reasoning_content").is_none());
+        assert!(assistant["content"].is_null());
     }
 }
