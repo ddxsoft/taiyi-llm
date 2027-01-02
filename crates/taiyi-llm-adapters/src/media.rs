@@ -78,11 +78,26 @@ fn validate_byte_budget(
     Ok(())
 }
 
+struct ValidatedDataImageUri<'a> {
+    uri: &'a str,
+    media_type: String,
+    base64_payload: &'a str,
+}
+
+fn max_base64_len(max_raw_bytes: usize) -> usize {
+    max_raw_bytes
+        .saturating_add(2)
+        .saturating_div(3)
+        .saturating_mul(4)
+        .saturating_add(4)
+}
+
 fn validate_data_image_uri<'a>(
     uri: &'a str,
+    expected_media_type: &str,
     policy: ImageInputPolicy,
     total_bytes: &mut usize,
-) -> Result<&'a str, LlmError> {
+) -> Result<ValidatedDataImageUri<'a>, LlmError> {
     let Some(rest) = uri
         .get(..5)
         .filter(|prefix| prefix.eq_ignore_ascii_case("data:"))
@@ -105,7 +120,12 @@ fn validate_data_image_uri<'a>(
             "image data URI must use base64 encoding",
         ));
     }
-    let _ = normalize_media_type(mime_raw)?;
+    let media_type = normalize_media_type(mime_raw)?;
+    if media_type != expected_media_type {
+        return Err(LlmError::unsupported(
+            "image data URI media_type does not match block media_type",
+        ));
+    }
 
     let payload = payload.trim();
     if payload.is_empty() {
@@ -114,26 +134,31 @@ fn validate_data_image_uri<'a>(
         ));
     }
     // Fast pre-check before decoding to avoid allocating memory for huge payloads.
-    let max_b64_len = policy
-        .max_image_bytes
-        .saturating_add(2)
-        .saturating_div(3)
-        .saturating_mul(4)
-        .saturating_add(4);
-    if payload.len() > max_b64_len {
+    if payload.len() > max_base64_len(policy.max_image_bytes) {
         return Err(LlmError::unsupported(
             "image payload exceeds configured max_image_bytes",
+        ));
+    }
+    let remaining_budget = policy.max_total_image_bytes.saturating_sub(*total_bytes);
+    if remaining_budget == 0 || payload.len() > max_base64_len(remaining_budget) {
+        return Err(LlmError::unsupported(
+            "cumulative image payload exceeds configured max_total_image_bytes",
         ));
     }
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .map_err(|_| LlmError::unsupported("invalid base64 payload in image data URI"))?;
     validate_byte_budget(decoded.len(), policy, total_bytes)?;
-    Ok(uri)
+    Ok(ValidatedDataImageUri {
+        uri,
+        media_type,
+        base64_payload: payload,
+    })
 }
 
 fn validate_url<'a>(
     url: &'a str,
+    expected_media_type: &str,
     allow_data_uri: bool,
     policy: ImageInputPolicy,
     total_bytes: &mut usize,
@@ -147,7 +172,7 @@ fn validate_url<'a>(
         return Ok(trimmed);
     }
     if allow_data_uri && lower.starts_with("data:") {
-        return validate_data_image_uri(trimmed, policy, total_bytes);
+        return Ok(validate_data_image_uri(trimmed, expected_media_type, policy, total_bytes)?.uri);
     }
     Err(LlmError::unsupported(
         "image url scheme is not supported; use http:// or https://",
@@ -171,7 +196,9 @@ pub(crate) fn encode_openai_image(
 ) -> Result<serde_json::Value, LlmError> {
     let mime = normalize_media_type(media_type)?;
     let url = match source {
-        LlmImageSource::Url(url) => validate_url(url, true, policy, total_bytes)?.to_string(),
+        LlmImageSource::Url(url) => {
+            validate_url(url, &mime, true, policy, total_bytes)?.to_string()
+        }
         LlmImageSource::Bytes(bytes) => {
             let encoded = encode_image_bytes(bytes, policy, total_bytes)?;
             format!("data:{mime};base64,{encoded}")
@@ -194,7 +221,7 @@ pub(crate) fn encode_anthropic_image(
     let mime = normalize_media_type(media_type)?;
     match source {
         LlmImageSource::Url(url) => {
-            let validated = validate_url(url, false, policy, total_bytes)?;
+            let validated = validate_url(url, &mime, false, policy, total_bytes)?;
             Ok(serde_json::json!({
                 "type": "image",
                 "source": {
@@ -214,5 +241,262 @@ pub(crate) fn encode_anthropic_image(
                 },
             }))
         }
+    }
+}
+
+pub(crate) fn encode_openai_responses_image(
+    media_type: &str,
+    source: &LlmImageSource,
+    policy: ImageInputPolicy,
+    total_bytes: &mut usize,
+) -> Result<serde_json::Value, LlmError> {
+    let mime = normalize_media_type(media_type)?;
+    let url = match source {
+        LlmImageSource::Url(url) => {
+            validate_url(url, &mime, true, policy, total_bytes)?.to_string()
+        }
+        LlmImageSource::Bytes(bytes) => {
+            let encoded = encode_image_bytes(bytes, policy, total_bytes)?;
+            format!("data:{mime};base64,{encoded}")
+        }
+    };
+    Ok(serde_json::json!({
+        "type": "input_image",
+        "image_url": url,
+    }))
+}
+
+pub(crate) fn encode_gemini_image(
+    media_type: &str,
+    source: &LlmImageSource,
+    policy: ImageInputPolicy,
+    total_bytes: &mut usize,
+) -> Result<serde_json::Value, LlmError> {
+    let mime = normalize_media_type(media_type)?;
+    match source {
+        LlmImageSource::Bytes(bytes) => {
+            let encoded = encode_image_bytes(bytes, policy, total_bytes)?;
+            Ok(serde_json::json!({
+                "inlineData": {
+                    "mimeType": mime,
+                    "data": encoded,
+                },
+            }))
+        }
+        LlmImageSource::Url(url) => {
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                return Err(LlmError::unsupported("image url must not be empty"));
+            }
+            if trimmed
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+            {
+                let validated = validate_data_image_uri(trimmed, &mime, policy, total_bytes)?;
+                return Ok(serde_json::json!({
+                    "inlineData": {
+                        "mimeType": validated.media_type,
+                        "data": validated.base64_payload,
+                    },
+                }));
+            }
+            Err(LlmError::unsupported(
+                "gemini adapter requires inline image bytes or data: URI; remote image URLs are not supported",
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+
+    #[test]
+    fn openai_responses_encodes_bytes_https_and_data_uri() {
+        let policy = ImageInputPolicy::default();
+        let mut total = 0usize;
+
+        let bytes_val = encode_openai_responses_image(
+            "IMAGE/PNG",
+            &LlmImageSource::Bytes(Bytes::from_static(&[1, 2, 3])),
+            policy,
+            &mut total,
+        )
+        .unwrap();
+        assert_eq!(
+            bytes_val,
+            serde_json::json!({
+                "type": "input_image",
+                "image_url": "data:image/png;base64,AQID",
+            })
+        );
+        assert_eq!(total, 3);
+
+        let url_val = encode_openai_responses_image(
+            "image/jpeg",
+            &LlmImageSource::Url("https://example.test/img.jpg".into()),
+            policy,
+            &mut total,
+        )
+        .unwrap();
+        assert_eq!(
+            url_val,
+            serde_json::json!({
+                "type": "input_image",
+                "image_url": "https://example.test/img.jpg",
+            })
+        );
+
+        let data_val = encode_openai_responses_image(
+            "image/png",
+            &LlmImageSource::Url("data:image/png;base64,AQID".into()),
+            policy,
+            &mut total,
+        )
+        .unwrap();
+        assert_eq!(
+            data_val,
+            serde_json::json!({
+                "type": "input_image",
+                "image_url": "data:image/png;base64,AQID",
+            })
+        );
+        assert_eq!(total, 6);
+
+        let file_err = encode_openai_responses_image(
+            "image/png",
+            &LlmImageSource::Url("file:///etc/passwd".into()),
+            policy,
+            &mut total,
+        )
+        .unwrap_err();
+        assert!(matches!(file_err, LlmError::Unsupported { .. }));
+    }
+
+    #[test]
+    fn rejects_mismatched_data_uri_and_block_media_type() {
+        let policy = ImageInputPolicy::default();
+        let src = LlmImageSource::Url("data:image/jpeg;base64,AQID".into());
+
+        let mut total = 0usize;
+        assert!(matches!(
+            encode_openai_image("image/png", &src, policy, &mut total),
+            Err(LlmError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            encode_openai_responses_image("image/png", &src, policy, &mut total),
+            Err(LlmError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            encode_gemini_image("image/png", &src, policy, &mut total),
+            Err(LlmError::Unsupported { .. })
+        ));
+    }
+
+    #[test]
+    fn gemini_encodes_bytes_and_data_uri_and_rejects_remote_urls() {
+        let policy = ImageInputPolicy {
+            max_image_bytes: 8,
+            max_total_image_bytes: 10,
+        };
+        let mut total = 0usize;
+
+        let bytes_val = encode_gemini_image(
+            "IMAGE/WEBP",
+            &LlmImageSource::Bytes(Bytes::from_static(&[1, 2, 3])),
+            policy,
+            &mut total,
+        )
+        .unwrap();
+        assert_eq!(
+            bytes_val,
+            serde_json::json!({
+                "inlineData": {
+                    "mimeType": "image/webp",
+                    "data": "AQID",
+                }
+            })
+        );
+        assert_eq!(total, 3);
+
+        let data_val = encode_gemini_image(
+            "image/png",
+            &LlmImageSource::Url("DATA:IMAGE/PNG;base64,AQIDBA==".into()),
+            policy,
+            &mut total,
+        )
+        .unwrap();
+        assert_eq!(
+            data_val,
+            serde_json::json!({
+                "inlineData": {
+                    "mimeType": "image/png",
+                    "data": "AQIDBA==",
+                }
+            })
+        );
+        assert_eq!(total, 7);
+
+        // Remote HTTP/HTTPS/file URLs (including uppercase & padded whitespace) must fail-fast
+        for remote in [
+            "https://example.test/a.png",
+            "HTTPS://example.test/a.png",
+            "  https://example.test/padded.png  ",
+            "http://example.test/b.jpg",
+            "file:///etc/passwd",
+        ] {
+            let err = encode_gemini_image(
+                "image/png",
+                &LlmImageSource::Url(remote.into()),
+                policy,
+                &mut total,
+            )
+            .unwrap_err();
+            assert!(matches!(err, LlmError::Unsupported { .. }));
+        }
+
+        // Malformed base64 (embedded newline / invalid chars) must fail-fast
+        for bad_data in [
+            "data:image/png;base64,AQ\nID",
+            "data:image/png;base64,!!!invalid!!!",
+        ] {
+            let err = encode_gemini_image(
+                "image/png",
+                &LlmImageSource::Url(bad_data.into()),
+                policy,
+                &mut total,
+            )
+            .unwrap_err();
+            assert!(matches!(err, LlmError::Unsupported { .. }));
+        }
+
+        // Cumulative budget exceeded on bytes (7 + 4 = 11 > 10)
+        let budget_err = encode_gemini_image(
+            "image/png",
+            &LlmImageSource::Bytes(Bytes::from_static(&[1, 2, 3, 4])),
+            policy,
+            &mut total,
+        )
+        .unwrap_err();
+        assert!(matches!(budget_err, LlmError::Unsupported { .. }));
+
+        // Pre-decode cumulative budget pre-check rejects oversized data URI without decoding
+        let big_policy = ImageInputPolicy {
+            max_image_bytes: 1024,
+            max_total_image_bytes: 7,
+        };
+        let mut full_total = 7usize;
+        let precheck_err = encode_gemini_image(
+            "image/png",
+            &LlmImageSource::Url("data:image/png;base64,NOT_EVEN_DECODED_WHEN_FULL".into()),
+            big_policy,
+            &mut full_total,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&precheck_err, LlmError::Unsupported { message } if message.contains("max_total_image_bytes")),
+            "unexpected error: {precheck_err:?}"
+        );
     }
 }

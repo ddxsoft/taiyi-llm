@@ -110,3 +110,108 @@ fn rejects_unknown_provider_kind() {
 
     assert!(error.to_string().contains("failed to parse catalog json"));
 }
+
+#[test]
+fn loads_validates_and_prices_openai_responses_and_gemini_fixtures() {
+    let responses_catalog = load_and_validate_model_catalog_json_file(workspace_fixture(
+        "examples/catalog/openai_responses.json",
+    ))
+    .expect("valid openai_responses fixture");
+    assert_eq!(
+        responses_catalog.providers[0].provider_kind,
+        ProviderKind::OpenAiResponses
+    );
+
+    let gemini_catalog = load_and_validate_model_catalog_json_file(workspace_fixture(
+        "examples/catalog/gemini.json",
+    ))
+    .expect("valid gemini fixture");
+    assert_eq!(
+        gemini_catalog.providers[0].provider_kind,
+        ProviderKind::Gemini
+    );
+
+    let req = taiyi_llm_catalog::CapabilityRequirement {
+        needs_tools: true,
+        needs_streaming: true,
+        needs_json_mode: true,
+        needs_structured_outputs: true,
+        needs_reasoning: true,
+        needs_prompt_caching: true,
+        required_input_modalities: vec![
+            taiyi_llm_catalog::ModelModality::Text,
+            taiyi_llm_catalog::ModelModality::Image,
+        ],
+        needs_system_prompt: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        responses_catalog
+            .validate_model_capabilities("openai-responses", "gpt-5", &req)
+            .unwrap(),
+        taiyi_llm_catalog::CapabilityValidation::Supported
+    );
+    assert_eq!(
+        gemini_catalog
+            .validate_model_capabilities("gemini", "gemini-2.5-pro", &req)
+            .unwrap(),
+        taiyi_llm_catalog::CapabilityValidation::Supported
+    );
+
+    // Granular pricing math verification (1M tokens each)
+    let usage = taiyi_llm_core::LlmUsage {
+        input_tokens: Some(2_000_000),
+        cached_input_tokens: Some(1_000_000),
+        output_tokens: Some(2_000_000),
+        reasoning_tokens: Some(1_000_000),
+        total_tokens: Some(4_000_000),
+        ..Default::default()
+    };
+    let resp_cost = responses_catalog
+        .estimate_model_cost("openai-responses", "gpt-5", Some(&usage))
+        .unwrap();
+    // 1M non-cached (1250) + 1M cached (125) + 1M non-reasoning output (10000) + 1M reasoning (10000) = 21375
+    assert_eq!(resp_cost.input_cost_microunits, 1250);
+    assert_eq!(resp_cost.cached_input_cost_microunits, 125);
+    assert_eq!(resp_cost.output_cost_microunits, 10_000);
+    assert_eq!(resp_cost.reasoning_cost_microunits, 10_000);
+    assert_eq!(resp_cost.total_cost_microunits, 21_375);
+
+    let gem_cost = gemini_catalog
+        .estimate_model_cost("gemini", "gemini-2.5-pro", Some(&usage))
+        .unwrap();
+    // 1M non-cached (1250) + 1M cached (310) + 1M non-reasoning output (10000) + 1M reasoning (10000) = 21560
+    assert_eq!(gem_cost.total_cost_microunits, 21_560);
+
+    // Alias deserialization & canonical serialization for all 6 variants
+    let alias_doc = parse_model_catalog_json(
+        r#"{
+          "providers": [{
+            "provider_id": "openai-resp-alias",
+            "display_name": "OpenAI Responses Alias",
+            "provider_kind": "openai_responses",
+            "models": []
+          }]
+        }"#,
+    )
+    .expect("alias provider_kind in full document");
+    assert_eq!(
+        alias_doc.providers[0].provider_kind,
+        ProviderKind::OpenAiResponses
+    );
+
+    for (kind, canonical) in [
+        (ProviderKind::OpenAiCompatible, "\"open_ai_compatible\""),
+        (ProviderKind::OpenAiResponses, "\"open_ai_responses\""),
+        (ProviderKind::Anthropic, "\"anthropic\""),
+        (ProviderKind::Gemini, "\"gemini\""),
+        (ProviderKind::Ollama, "\"ollama\""),
+        (ProviderKind::Static, "\"static\""),
+    ] {
+        assert_eq!(serde_json::to_string(&kind).unwrap(), canonical);
+        assert_eq!(
+            serde_json::from_str::<ProviderKind>(canonical).unwrap(),
+            kind
+        );
+    }
+}

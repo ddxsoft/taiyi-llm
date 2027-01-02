@@ -326,3 +326,96 @@ fn filters_v050_capabilities_and_orders_routes_by_cached_and_reasoning_breakdown
         3_000_000
     );
 }
+
+#[test]
+fn selects_and_orders_openai_responses_and_gemini_example_fixtures_by_granular_cost() {
+    let mut merged = taiyi_llm_catalog::parse_model_catalog_json(include_str!(
+        "../../../examples/catalog/openai_compatible.json"
+    ))
+    .unwrap();
+    merged.providers.extend(
+        taiyi_llm_catalog::parse_model_catalog_json(include_str!(
+            "../../../examples/catalog/openai_responses.json"
+        ))
+        .unwrap()
+        .providers,
+    );
+    merged.providers.extend(
+        taiyi_llm_catalog::parse_model_catalog_json(include_str!(
+            "../../../examples/catalog/gemini.json"
+        ))
+        .unwrap()
+        .providers,
+    );
+    taiyi_llm_catalog::validate_model_catalog(&merged).unwrap();
+
+    let selection = select_catalog_routes(
+        &merged,
+        RouteSelectionRequest {
+            routes: vec![
+                taiyi_llm_reliable::LlmRoute {
+                    route_id: "openai-chat".into(),
+                    provider_id: "openai".into(),
+                    model: "gpt-4o-mini".into(),
+                    credential_pool: None,
+                },
+                taiyi_llm_reliable::LlmRoute {
+                    route_id: "gemini-native".into(),
+                    provider_id: "gemini".into(),
+                    model: "gemini-2.5-pro".into(),
+                    credential_pool: None,
+                },
+                taiyi_llm_reliable::LlmRoute {
+                    route_id: "openai-responses".into(),
+                    provider_id: "openai-responses".into(),
+                    model: "gpt-5".into(),
+                    credential_pool: None,
+                },
+            ],
+            requirement: CapabilityRequirement {
+                needs_tools: true,
+                needs_streaming: true,
+                needs_structured_outputs: true,
+                needs_reasoning: true,
+                needs_prompt_caching: true,
+                required_input_modalities: vec![
+                    taiyi_llm_catalog::ModelModality::Text,
+                    taiyi_llm_catalog::ModelModality::Image,
+                ],
+                ..Default::default()
+            },
+            usage: Some(taiyi_llm_core::LlmUsage {
+                input_tokens: Some(2_000_000),
+                cached_input_tokens: Some(1_000_000),
+                output_tokens: Some(2_000_000),
+                reasoning_tokens: Some(1_000_000),
+                total_tokens: Some(4_000_000),
+                ..Default::default()
+            }),
+            order_by_estimated_cost: true,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(selection.rejected.len(), 1);
+    assert_eq!(selection.rejected[0].route_id, "openai-chat");
+    assert_eq!(selection.supported.len(), 2);
+    assert_eq!(selection.supported[0].route.route_id, "openai-responses");
+    assert_eq!(
+        selection.supported[0]
+            .estimated_cost
+            .as_ref()
+            .unwrap()
+            .total_cost_microunits,
+        21_375
+    );
+    assert_eq!(selection.supported[1].route.route_id, "gemini-native");
+    assert_eq!(
+        selection.supported[1]
+            .estimated_cost
+            .as_ref()
+            .unwrap()
+            .total_cost_microunits,
+        21_560
+    );
+}

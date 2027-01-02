@@ -137,7 +137,8 @@ pub(crate) fn validate_request(req: &taiyi_llm_core::LlmRequest) -> Result<(), L
 pub(crate) trait Parser: Send + 'static {
     fn record(&mut self, data: &str, cx: &Context) -> Vec<Result<LlmStreamEvent, LlmError>>;
     fn done(&self) -> bool;
-    fn eof(&self, cx: &Context) -> LlmError;
+    /// Invoked once when the HTTP response reaches clean EOF before `done()` returned true.
+    fn on_eof(&mut self, cx: &Context) -> Vec<Result<LlmStreamEvent, LlmError>>;
 }
 
 #[derive(Default)]
@@ -171,6 +172,21 @@ impl Decoder {
                 self.data
                     .push(value.strip_prefix(' ').unwrap_or(value).to_string());
             }
+        }
+        Ok(None)
+    }
+
+    fn flush(&mut self) -> Result<Option<String>, std::str::Utf8Error> {
+        if !self.line.is_empty() {
+            let bytes = std::mem::take(&mut self.line);
+            let line = std::str::from_utf8(&bytes)?;
+            if let Some(value) = line.strip_prefix("data:") {
+                self.data
+                    .push(value.strip_prefix(' ').unwrap_or(value).to_string());
+            }
+        }
+        if !self.data.is_empty() {
+            return Ok(Some(std::mem::take(&mut self.data).join("\n")));
         }
         Ok(None)
     }
@@ -255,8 +271,27 @@ pub(crate) fn response_stream<P: Parser>(
                         decoder.bytes.extend(bytes);
                     }
                     Ok(None) => {
-                        let err = parser.eof(&cx);
-                        return Some((Err(err), (None, parser, cx, decoder, pending, total)));
+                        response = None;
+                        match decoder.flush() {
+                            Ok(Some(data)) => {
+                                pending.extend(parser.record(&data, &cx));
+                            }
+                            Ok(None) => {}
+                            Err(_) => {
+                                let err = cx.error(
+                                    LlmFailureKind::SchemaMismatch,
+                                    "invalid UTF-8 in SSE record",
+                                );
+                                pending.push_back(Err(err));
+                            }
+                        }
+                        if !pending.iter().any(Result::is_err) && !parser.done() {
+                            pending.extend(parser.on_eof(&cx));
+                        }
+                        if let Some(event) = pending.pop_front() {
+                            return Some((event, (response, parser, cx, decoder, pending, total)));
+                        }
+                        return None;
                     }
                     Err(_) => {
                         let err = cx.error(
@@ -269,4 +304,308 @@ pub(crate) fn response_stream<P: Parser>(
             }
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use taiyi_llm_core::LlmFinishReason;
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    #[derive(Default)]
+    struct EofClosingParser {
+        chunks: Vec<String>,
+        allow_clean_eof: bool,
+    }
+
+    impl Parser for EofClosingParser {
+        fn record(&mut self, data: &str, _cx: &Context) -> Vec<Result<LlmStreamEvent, LlmError>> {
+            let mut events = Vec::new();
+            if self.chunks.is_empty() {
+                events.push(Ok(LlmStreamEvent::MessageStart));
+            }
+            self.chunks.push(data.to_string());
+            events.push(Ok(LlmStreamEvent::TextDelta(data.to_string())));
+            events
+        }
+
+        fn done(&self) -> bool {
+            false
+        }
+
+        fn on_eof(&mut self, cx: &Context) -> Vec<Result<LlmStreamEvent, LlmError>> {
+            if self.allow_clean_eof && !self.chunks.is_empty() {
+                vec![Ok(LlmStreamEvent::MessageEnd {
+                    finish_reason: Some(LlmFinishReason::Stop),
+                })]
+            } else {
+                vec![Err(
+                    cx.error(LlmFailureKind::Transient, "truncated stream on EOF")
+                )]
+            }
+        }
+    }
+
+    #[test]
+    fn decoder_flush_emits_trailing_data_without_blank_line_or_newline() {
+        let mut decoder = Decoder::default();
+        decoder.bytes.extend(b"data: final-payload");
+        assert_eq!(decoder.record().unwrap(), None);
+        assert_eq!(decoder.flush().unwrap(), Some("final-payload".to_string()));
+        assert_eq!(decoder.flush().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn response_stream_flushes_final_record_and_invokes_on_eof_cleanly() {
+        let server = MockServer::start().await;
+        // No trailing blank line after the second SSE record (simulates Gemini-style EOF).
+        let body = "data: part1\n\ndata: part2";
+        Mock::given(method("GET"))
+            .and(path("/sse"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let resp = reqwest::Client::new()
+            .get(format!("{}/sse", server.uri()))
+            .send()
+            .await
+            .unwrap();
+        let cx = Context {
+            provider: "test".into(),
+            model: "m".into(),
+            excerpt: 128,
+        };
+        let events: Vec<_> = response_stream(
+            resp,
+            EofClosingParser {
+                chunks: Vec::new(),
+                allow_clean_eof: true,
+            },
+            cx,
+            1024 * 1024,
+            None,
+        )
+        .collect()
+        .await;
+
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0].as_ref().unwrap(), &LlmStreamEvent::MessageStart);
+        assert_eq!(
+            events[1].as_ref().unwrap(),
+            &LlmStreamEvent::TextDelta("part1".into())
+        );
+        assert_eq!(
+            events[2].as_ref().unwrap(),
+            &LlmStreamEvent::TextDelta("part2".into())
+        );
+        assert_eq!(
+            events[3].as_ref().unwrap(),
+            &LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::Stop),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn response_stream_emits_error_when_on_eof_rejects_truncation() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sse-trunc"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw("data: partial\n\n", "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+
+        let resp = reqwest::Client::new()
+            .get(format!("{}/sse-trunc", server.uri()))
+            .send()
+            .await
+            .unwrap();
+        let cx = Context {
+            provider: "test".into(),
+            model: "m".into(),
+            excerpt: 128,
+        };
+        let events: Vec<_> = response_stream(
+            resp,
+            EofClosingParser {
+                chunks: Vec::new(),
+                allow_clean_eof: false,
+            },
+            cx,
+            1024 * 1024,
+            None,
+        )
+        .collect()
+        .await;
+
+        assert_eq!(events.len(), 3);
+        assert!(events[0].is_ok());
+        assert!(events[1].is_ok());
+        let err = events[2].as_ref().unwrap_err();
+        assert_eq!(err.failure_kind(), Some(&LlmFailureKind::Transient));
+    }
+
+    #[test]
+    fn decoder_flush_handles_crlf_multiline_data_without_trailing_blank_line() {
+        let mut decoder = Decoder::default();
+        decoder.bytes.extend(b"data: line1\r\ndata: line2");
+        assert_eq!(decoder.record().unwrap(), None);
+        assert_eq!(decoder.flush().unwrap(), Some("line1\nline2".to_string()));
+    }
+
+    #[tokio::test]
+    async fn response_stream_invalid_utf8_at_eof_returns_schema_mismatch_without_on_eof() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sse-bad-utf8"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(b"data: \xff\xfe".to_vec(), "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+
+        let resp = reqwest::Client::new()
+            .get(format!("{}/sse-bad-utf8", server.uri()))
+            .send()
+            .await
+            .unwrap();
+        let cx = Context {
+            provider: "test".into(),
+            model: "m".into(),
+            excerpt: 128,
+        };
+        let events: Vec<_> = response_stream(
+            resp,
+            EofClosingParser {
+                chunks: Vec::new(),
+                allow_clean_eof: true,
+            },
+            cx,
+            1024 * 1024,
+            None,
+        )
+        .collect()
+        .await;
+
+        assert_eq!(events.len(), 1);
+        let err = events[0].as_ref().unwrap_err();
+        assert_eq!(err.failure_kind(), Some(&LlmFailureKind::SchemaMismatch));
+    }
+
+    #[tokio::test]
+    async fn response_stream_empty_eof_invokes_on_eof_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sse-empty"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("", "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let resp = reqwest::Client::new()
+            .get(format!("{}/sse-empty", server.uri()))
+            .send()
+            .await
+            .unwrap();
+        let cx = Context {
+            provider: "test".into(),
+            model: "m".into(),
+            excerpt: 128,
+        };
+        let events: Vec<_> = response_stream(
+            resp,
+            EofClosingParser {
+                chunks: Vec::new(),
+                allow_clean_eof: true,
+            },
+            cx,
+            1024 * 1024,
+            None,
+        )
+        .collect()
+        .await;
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].as_ref().unwrap_err().failure_kind(),
+            Some(&LlmFailureKind::Transient)
+        );
+    }
+
+    #[derive(Default)]
+    struct SentinelDoneParser {
+        done: bool,
+        on_eof_called: bool,
+    }
+
+    impl Parser for SentinelDoneParser {
+        fn record(&mut self, data: &str, _cx: &Context) -> Vec<Result<LlmStreamEvent, LlmError>> {
+            if data == "[DONE]" {
+                self.done = true;
+                return vec![Ok(LlmStreamEvent::MessageEnd {
+                    finish_reason: Some(LlmFinishReason::Stop),
+                })];
+            }
+            vec![Ok(LlmStreamEvent::TextDelta(data.to_string()))]
+        }
+
+        fn done(&self) -> bool {
+            self.done
+        }
+
+        fn on_eof(&mut self, cx: &Context) -> Vec<Result<LlmStreamEvent, LlmError>> {
+            self.on_eof_called = true;
+            vec![Err(cx.error(
+                LlmFailureKind::Transient,
+                "on_eof should not be called after done",
+            ))]
+        }
+    }
+
+    #[tokio::test]
+    async fn response_stream_flush_completing_parser_skips_on_eof() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sse-done-no-blank"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw("data: hi\n\ndata: [DONE]", "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+
+        let resp = reqwest::Client::new()
+            .get(format!("{}/sse-done-no-blank", server.uri()))
+            .send()
+            .await
+            .unwrap();
+        let cx = Context {
+            provider: "test".into(),
+            model: "m".into(),
+            excerpt: 128,
+        };
+        let events: Vec<_> =
+            response_stream(resp, SentinelDoneParser::default(), cx, 1024 * 1024, None)
+                .collect()
+                .await;
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].as_ref().unwrap(),
+            &LlmStreamEvent::TextDelta("hi".into())
+        );
+        assert_eq!(
+            events[1].as_ref().unwrap(),
+            &LlmStreamEvent::MessageEnd {
+                finish_reason: Some(LlmFinishReason::Stop),
+            }
+        );
+    }
 }

@@ -109,3 +109,95 @@ fn yaml_checked_parse_error_does_not_echo_inline_secrets() {
         );
     }
 }
+
+#[test]
+fn parses_and_validates_openai_responses_canonical_alias_and_gemini_kinds() {
+    let yaml = r#"
+providers:
+  - id: openai-resp-canonical
+    kind: open_ai_responses
+    endpoint: https://api.openai.com/v1
+    default_model: gpt-5
+    credential:
+      type: env
+      names: [OPENAI_API_KEY]
+    capabilities:
+      text: true
+      tool_calling: true
+      json_object: true
+      streaming: true
+      vision: true
+    defaults: {}
+  - id: openai-resp-alias
+    kind: openai_responses
+    endpoint: https://api.openai.com/v1
+    default_model: gpt-5
+    credential:
+      type: env
+      names: [OPENAI_API_KEY]
+    capabilities:
+      text: true
+      tool_calling: true
+      json_object: true
+      streaming: true
+      vision: true
+    defaults: {}
+  - id: google-gemini
+    kind: gemini
+    endpoint: https://generativelanguage.googleapis.com/v1beta
+    default_model: gemini-2.5-pro
+    credential:
+      type: env
+      names: [GEMINI_API_KEY]
+    capabilities:
+      text: true
+      tool_calling: true
+      json_object: true
+      streaming: true
+      vision: true
+    defaults: {}
+profiles:
+  - id: multi-native
+    routes:
+      - route_id: responses-primary
+        provider_id: openai-resp-canonical
+        model: gpt-5
+      - route_id: gemini-fallback
+        provider_id: google-gemini
+        model: gemini-2.5-pro
+    fallback_profile_ids: []
+    fallback_policy: {}
+    required_capabilities:
+      text: true
+      tool_calling: true
+      json_object: true
+      streaming: true
+      vision: true
+"#;
+
+    let config = parse_runtime_config_yaml_checked(yaml).expect("valid yaml");
+    taiyi_llm_config::validate_runtime_config(&config).expect("valid runtime config");
+
+    assert_eq!(
+        config.providers[0].kind,
+        taiyi_llm_config::LlmProviderKind::OpenAiResponses
+    );
+    assert_eq!(
+        config.providers[1].kind,
+        taiyi_llm_config::LlmProviderKind::OpenAiResponses
+    );
+    assert_eq!(
+        config.providers[2].kind,
+        taiyi_llm_config::LlmProviderKind::Gemini
+    );
+
+    // Canonical JSON serialization stays open_ai_responses / gemini
+    assert_eq!(
+        serde_json::to_string(&taiyi_llm_config::LlmProviderKind::OpenAiResponses).unwrap(),
+        "\"open_ai_responses\""
+    );
+    assert_eq!(
+        serde_json::to_string(&taiyi_llm_config::LlmProviderKind::Gemini).unwrap(),
+        "\"gemini\""
+    );
+}

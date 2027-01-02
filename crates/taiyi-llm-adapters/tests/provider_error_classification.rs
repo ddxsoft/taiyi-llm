@@ -179,3 +179,158 @@ fn redacts_quoted_bearer_tokens_and_additional_key_prefixes() {
     assert!(!excerpt.contains("hf_token000"), "{excerpt}");
     assert!(excerpt.contains("Bearer [REDACTED]"), "{excerpt}");
 }
+
+#[test]
+fn maps_gemini_and_openai_responses_error_shapes() {
+    // Gemini RESOURCE_EXHAUSTED: rate limit vs quota
+    assert_eq!(
+        classify_provider_error(
+            429,
+            Some("5"),
+            r#"{"error":{"code":429,"message":"Resource has been exhausted (e.g. check rate limit).","status":"RESOURCE_EXHAUSTED"}}"#
+        ),
+        LlmFailureKind::RateLimited {
+            retry_after_ms: Some(5_000)
+        }
+    );
+    assert_eq!(
+        classify_provider_error(
+            429,
+            None,
+            r#"{"error":{"code":429,"message":"Quota exceeded for quota metric 'Generate Content API requests per day'","status":"RESOURCE_EXHAUSTED"}}"#
+        ),
+        LlmFailureKind::QuotaExceeded
+    );
+    // Gemini context overflow and schema mismatch
+    assert_eq!(
+        classify_provider_error(
+            400,
+            None,
+            r#"{"error":{"code":400,"message":"The input token count (1500000) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}"#
+        ),
+        LlmFailureKind::ContextOverflow
+    );
+    assert_eq!(
+        classify_provider_error(
+            400,
+            None,
+            r#"{"error":{"code":400,"message":"Invalid value at 'generation_config.response_json_schema'","status":"INVALID_ARGUMENT"}}"#
+        ),
+        LlmFailureKind::SchemaMismatch
+    );
+    // OpenAI Responses API error codes
+    assert_eq!(
+        classify_provider_error(
+            400,
+            None,
+            r#"{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"Your input exceeds the context window"}}"#
+        ),
+        LlmFailureKind::ContextOverflow
+    );
+    assert_eq!(
+        classify_provider_error(
+            429,
+            None,
+            r#"{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"Check your plan"}}"#
+        ),
+        LlmFailureKind::QuotaExceeded
+    );
+    assert_eq!(
+        classify_provider_error(
+            400,
+            None,
+            r#"{"error":{"type":"invalid_request_error","code":"invalid_json_schema","message":"additionalProperties must be false"}}"#
+        ),
+        LlmFailureKind::SchemaMismatch
+    );
+    // Additional Gemini status & schema cases
+    assert_eq!(
+        classify_provider_error(
+            403,
+            None,
+            r#"{"error":{"code":403,"message":"API key not valid.","status":"PERMISSION_DENIED"}}"#
+        ),
+        LlmFailureKind::AuthRejected
+    );
+    assert_eq!(
+        classify_provider_error(
+            503,
+            None,
+            r#"{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}"#
+        ),
+        LlmFailureKind::ProviderOverloaded
+    );
+    assert_eq!(
+        classify_provider_error(
+            504,
+            None,
+            r#"{"error":{"code":504,"message":"Deadline expired.","status":"DEADLINE_EXCEEDED"}}"#
+        ),
+        LlmFailureKind::Transient
+    );
+    assert_eq!(
+        classify_provider_error(
+            400,
+            None,
+            r#"{"error":{"code":400,"message":"Invalid tools.function_declarations[0]","status":"INVALID_ARGUMENT"}}"#
+        ),
+        LlmFailureKind::SchemaMismatch
+    );
+    assert_eq!(
+        classify_provider_error(
+            400,
+            None,
+            r#"{"error":{"code":400,"message":"MALFORMED_FUNCTION_CALL","status":"INVALID_ARGUMENT"}}"#
+        ),
+        LlmFailureKind::SchemaMismatch
+    );
+}
+
+#[test]
+fn redacts_truncated_json_passwords_and_secrets_consistently() {
+    let truncated = r#"{"password":"hunter2","passwd":"secret99","x-goog-api-key":"AIzaTruncated123","detail":"cut"#;
+    let once = bounded_body_excerpt(truncated, 512);
+    let twice = bounded_body_excerpt(&once, 512);
+    assert_eq!(once, twice);
+    assert!(!once.contains("hunter2"), "{once}");
+    assert!(!once.contains("secret99"), "{once}");
+    assert!(!once.contains("AIzaTruncated123"), "{once}");
+}
+
+#[test]
+fn redacts_gemini_headers_query_params_extra_prefixes_utf8_and_is_idempotent() {
+    let raw = concat!(
+        "错误详情: POST https://generativelanguage.googleapis.com/v1beta/models/gemini:generateContent?key=AIzaSySecret123&token=tok999 ",
+        "x-goog-api-key: AIzaSyHeaderSecret ",
+        "Authorization: Basic dXNlcjpwYXNz ",
+        "ghp_GitHubSecret123 gho_OAuthSecret456 AKIAIOSFODNN7EXAMPLE ",
+        "\"refresh_token\":\"rt-secret-777\" \\\"client_secret\\\":\\\"cs-secret-888\\\""
+    );
+    let once = bounded_body_excerpt(raw, 512);
+    let twice = bounded_body_excerpt(&once, 512);
+
+    assert_eq!(once, twice, "redaction must be idempotent");
+    for secret in [
+        "AIzaSySecret123",
+        "tok999",
+        "AIzaSyHeaderSecret",
+        "dXNlcjpwYXNz",
+        "ghp_GitHubSecret123",
+        "gho_OAuthSecret456",
+        "AKIAIOSFODNN7EXAMPLE",
+        "rt-secret-777",
+        "cs-secret-888",
+    ] {
+        assert!(!once.contains(secret), "leaked secret {secret} in: {once}");
+    }
+    assert!(once.starts_with("错误详情:"), "{once}");
+
+    // JSON shape with x-goog-api-key and nested query string
+    let json_raw = r#"{"x-goog-api-key":"AIzaJsonKey","error":{"message":"failed at https://api.example?key=AIzaNested&foo=bar"}}"#;
+    let json_once = bounded_body_excerpt(json_raw, 512);
+    let json_twice = bounded_body_excerpt(&json_once, 512);
+    assert_eq!(json_once, json_twice);
+    assert!(!json_once.contains("AIzaJsonKey"), "{json_once}");
+    assert!(!json_once.contains("AIzaNested"), "{json_once}");
+    assert!(!json_once.contains("x-goog-api-key"), "{json_once}");
+}

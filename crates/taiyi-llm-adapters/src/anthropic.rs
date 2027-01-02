@@ -702,7 +702,7 @@ impl crate::sse::Parser for AnthropicParser {
             }
             AnthropicStreamEvent::MessageStop => {
                 if !self.started {
-                    return vec![Err(self.eof(cx))];
+                    return vec![Err(self.eof_error(cx))];
                 }
                 self.stopped = true;
                 events.push(Ok(LlmStreamEvent::MessageEnd {
@@ -737,7 +737,13 @@ impl crate::sse::Parser for AnthropicParser {
     fn done(&self) -> bool {
         self.stopped
     }
-    fn eof(&self, cx: &crate::sse::Context) -> LlmError {
+    fn on_eof(&mut self, cx: &crate::sse::Context) -> Vec<Result<LlmStreamEvent, LlmError>> {
+        vec![Err(self.eof_error(cx))]
+    }
+}
+
+impl AnthropicParser {
+    fn eof_error(&self, cx: &crate::sse::Context) -> LlmError {
         cx.error(
             taiyi_llm_core::LlmFailureKind::Transient,
             "anthropic stream ended before message_stop",

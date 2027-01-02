@@ -8,7 +8,10 @@ use crate::{CatalogSource, ModelCatalogEntry};
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
     OpenAiCompatible,
+    #[serde(alias = "openai_responses")]
+    OpenAiResponses,
     Anthropic,
+    Gemini,
     Ollama,
     Static,
 }

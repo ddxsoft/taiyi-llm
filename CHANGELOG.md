@@ -2,6 +2,31 @@
 
 All notable changes to `taiyi-llm` are documented in this file.
 
+## [0.5.1] - 2027-01-02
+
+### Added
+- **Adapter shared hardening (`taiyi-llm-adapters`)**:
+  - Upgraded `error_classification::bounded_body_excerpt` to match `taiyi-llm-observe::sanitize` redaction parity (covering `x-goog-api-key`, `x-api-key`, `Authorization` schemes, `?key=`/`?token=`, `password`/`passwd`, JSON-escaped quotes, and 8 case-insensitive key prefixes, UTF-8 safe and idempotent across both JSON and truncated/plain-text bodies).
+  - Extended `classify_provider_error` body-keyword matching for Gemini (`token count exceeds`, `exceeds the maximum number of tokens`, `input token count`, `response_schema`, `response_json_schema`, `function_declarations`, `malformed_function_call`, `quota_exceeded`, `daily limit`) and OpenAI Responses (`context_length_exceeded`, `insufficient_quota`, `billing_hard_limit`, `invalid_json_schema`, `max_tokens_exceeded`), while `gemini.rs` maps embedded gRPC error statuses (`UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED`, `UNAVAILABLE`, `DEADLINE_EXCEEDED`) when numeric HTTP `code` is absent.
+  - Upgraded internal `sse::Parser::eof` to `on_eof(&mut self, cx) -> Vec<Result<LlmStreamEvent, LlmError>>` with `Decoder::flush` so sentinel-less SSE protocols (Gemini) close cleanly on EOF while sentinel-based protocols retain strict truncation detection.
+  - Added Responses (`input_image`) and Gemini (`inlineData`) image encoders with strict block-vs-data-URI MIME matching and pre-decode cumulative byte-budget OOM guards.
+- **Native OpenAI Responses API adapter (`taiyi-llm-adapters::openai_responses`)**:
+  - Added `OpenAiResponsesDriver` and `OpenAiResponsesDriverConfig` supporting non-streaming and SSE streaming `POST {base_url}/responses`, `instructions`, flattened `input` items, `tools`/`tool_choice`, `text.format` (`json_object`/`json_schema`) + `text.verbosity`, `reasoning` summaries, granular `cached_tokens`/`reasoning_tokens` usage, default stateless `store: Some(false)` (`.with_store(Option<bool>)`), and allowlisted `provider_options`.
+  - Fails fast with `LlmError::Unsupported` for unsupported `stop_sequences` and `seed`.
+- **Native Google Gemini API adapter (`taiyi-llm-adapters::gemini`)**:
+  - Added `GeminiDriver` and `GeminiDriverConfig` supporting `POST {base_url}/models/{model}:generateContent` and `:streamGenerateContent?alt=sse`, strict `x-goog-api-key` header-only auth (never URL query params), path-safe model normalization, `systemInstruction`, multi-turn `functionCall`/`functionResponse` (consecutive `Tool` merging, `tool_call_id -> name` resolution, collision-free synthetic `gemini_call_{n}` IDs), `parametersJsonSchema`/`responseJsonSchema`, `seed <= i32::MAX`, `stopSequences <= 5`, and `thinking_config` allowlist.
+  - Normalized `usageMetadata` so `output_tokens = candidatesTokenCount + thoughtsTokenCount` (preserving `reasoning_tokens <= output_tokens` for provider-agnostic `taiyi-llm-catalog` cost math) and promoted `STOP` with function calls to `LlmFinishReason::ToolCalls`.
+- **Config, catalog & E2E verification (`taiyi-llm-config`, `taiyi-llm-catalog`, `taiyi-llm-eval`)**:
+  - Added `OpenAiResponses` (canonical `open_ai_responses`, deserialize alias `openai_responses`) and `Gemini` (`gemini`) to `taiyi-llm-config::LlmProviderKind` and `taiyi-llm-catalog::ProviderKind`, plus `x-goog-api-key` to catalog forbidden metadata keys.
+  - Added `examples/catalog/openai_responses.json` and `examples/catalog/gemini.json` fixtures and end-to-end `wiremock` observability/cost/eval verification in `taiyi-llm-eval`.
+
+### Changed
+- Bumped all 7 workspace crates to `0.5.1` with zero new external dependencies and zero `taiyi-llm-core` contract changes.
+
+### Migration Notes
+- **Exhaustive enum matches (`taiyi-llm-config` / `taiyi-llm-catalog`)**: Rust callers with exhaustive `match` arms on `LlmProviderKind` or `ProviderKind` should add arms for `OpenAiResponses` and `Gemini`. Existing JSON/YAML configs and catalog fixtures remain 100% backward compatible.
+- **Image data URI strictness (`taiyi-llm-adapters`)**: Passing an `LlmContentBlock::Image` whose outer `media_type` disagrees with the MIME type inside a `data:<mime>;base64,...` URL now fails fast with `LlmError::Unsupported`.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

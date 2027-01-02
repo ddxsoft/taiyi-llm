@@ -1,7 +1,19 @@
 # Taiyi LLM Test Coverage Matrix
 
-> 更新：2026-12-31
-> 当前版本：`v0.5.0` 候选就绪（工作区 **376 通过、0 失败、0 忽略**，`taiyi-llm-observe --no-default-features` **11 通过**）；下方旧版本条目为历史证据。
+> 更新：2027-01-02
+> 当前版本：`v0.5.1` 候选就绪（工作区 **423 通过、0 失败、0 忽略**，`taiyi-llm-observe --no-default-features` **11 通过**，`taiyi-llm-config` 默认 feature **47 通过**）；下方旧版本条目为历史证据。
+
+## v0.5.1 回归覆盖
+
+| 能力 | 验证 | 结果 |
+| --- | --- | --- |
+| 适配器脱敏对齐、Gemini/Responses 错误分类、`sse::Parser::on_eof` 与媒体防 OOM/MIME 一致性 | adapters `provider_error_classification`、`sse` 与 `media` 单元测试（`x-goog-api-key`/`?key=`/截断 JSON `password` 幂等脱敏、CRLF/EOF flush、MIME 不一致与累计预算预检拒绝） | 通过 |
+| 原生 OpenAI Responses API 非流式与 SSE 流式适配 | adapters `openai_responses_driver_smoke`（7 项）与 `openai_responses_streaming`（5 项：推理摘要、多工具分片/无分片/空参数防重复、`JsonObject`/`JsonSchema` + `verbosity`、`incomplete`/`refusal`/`failed`/`cancelled`、空闲超时、截断 EOF） | 通过 |
+| 原生 Google Gemini API 非流式与 SSE 流式适配 | adapters `gemini` 单元测试、`gemini_driver_smoke`（7 项）与 `gemini_streaming`（4 项：`x-goog-api-key` 头鉴权零 URL 密钥、模型路径防注入、多轮 `Tool` 合并与无冲突 `gemini_call_{n}`、`thoughtsTokenCount` 归一化、尾包 `usageMetadata`、`FINISH_REASON_UNSPECIFIED` 截断拦截） | 通过 |
+| `config` / `catalog` 枚举扩展与示例目录对齐 | config `runtime_config_smoke`（默认 feature JSON 6 变体 + 别名）、`runtime_config_yaml`；catalog `catalog_loader`、`route_selection`、`catalog_secret_scope`（双新 fixture + `x-goog-api-key` 守卫） | 通过 |
+| 双新适配器 × `reliable` × `observe` × `catalog` × `eval` 端到端闭环 | eval `native_adapters_e2e_verification`（3 项：Responses `JsonSchema` + 细分计费 `21375` + 中途 drop 1:1 取消；Gemini 429 重试脱敏 + 归一化计费 `21560` + 流式工具评分；`EvalRunner` 共享数据集对比） | 通过 |
+
+工作区 **423 通过、0 失败、0 忽略**（core 22、adapters 138、observe 12、reliable 116、config 51、catalog 61、eval 23），`taiyi-llm-observe --no-default-features` **11 通过**，`taiyi-llm-config` 默认 feature **47 通过**；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`（零豁免）与 `crates/*/src/*.rs` 宿主边界扫描（0 命中）全通过。
 
 ## v0.5.0 回归覆盖
 

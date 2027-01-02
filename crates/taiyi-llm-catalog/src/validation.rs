@@ -11,6 +11,7 @@ const FORBIDDEN_METADATA_KEYS: &[&str] = &[
     "billing_account",
     "bearer",
     "x-api-key",
+    "x-goog-api-key",
     "trust",
     "readiness",
     "tui",

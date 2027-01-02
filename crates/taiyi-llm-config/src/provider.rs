@@ -7,7 +7,10 @@ use taiyi_llm_reliable::{CredentialPool, CredentialRef};
 #[serde(rename_all = "snake_case")]
 pub enum LlmProviderKind {
     OpenAiCompatible,
+    #[serde(alias = "openai_responses")]
+    OpenAiResponses,
     Anthropic,
+    Gemini,
     Ollama,
     Static,
 }

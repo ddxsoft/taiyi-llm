@@ -340,3 +340,68 @@ fn validates_v0_4_8_runtime_policy_and_transport_default_fields() {
         30_000
     );
 }
+
+#[test]
+fn json_runtime_config_supports_all_six_provider_kinds_and_openai_responses_alias() {
+    let raw = r#"{
+        "providers": [
+            {
+                "id": "resp-canonical",
+                "kind": "open_ai_responses",
+                "endpoint": "https://api.openai.com/v1",
+                "default_model": "gpt-5",
+                "credential": { "type": "env", "names": ["OPENAI_API_KEY"] },
+                "capabilities": { "text": true, "tool_calling": true, "json_object": true, "streaming": true, "vision": true }
+            },
+            {
+                "id": "resp-alias",
+                "kind": "openai_responses",
+                "endpoint": "https://api.openai.com/v1",
+                "default_model": "gpt-5",
+                "credential": { "type": "env", "names": ["OPENAI_API_KEY"] },
+                "capabilities": { "text": true, "tool_calling": true, "json_object": true, "streaming": true, "vision": true }
+            },
+            {
+                "id": "gemini-native",
+                "kind": "gemini",
+                "endpoint": "https://generativelanguage.googleapis.com/v1beta",
+                "default_model": "gemini-2.5-pro",
+                "credential": { "type": "env", "names": ["GEMINI_API_KEY"] },
+                "capabilities": { "text": true, "tool_calling": true, "json_object": true, "streaming": true, "vision": true }
+            }
+        ],
+        "profiles": [
+            {
+                "id": "native",
+                "routes": [
+                    { "route_id": "r1", "provider_id": "resp-canonical", "model": null },
+                    { "route_id": "r2", "provider_id": "gemini-native", "model": null }
+                ],
+                "fallback_profile_ids": [],
+                "fallback_policy": {},
+                "required_capabilities": { "text": true, "tool_calling": true, "json_object": true, "streaming": true, "vision": true }
+            }
+        ]
+    }"#;
+
+    let config: LlmRuntimeConfig = serde_json::from_str(raw).expect("valid json runtime config");
+    validate_runtime_config(&config).expect("runtime config should validate");
+    assert_eq!(config.providers[0].kind, LlmProviderKind::OpenAiResponses);
+    assert_eq!(config.providers[1].kind, LlmProviderKind::OpenAiResponses);
+    assert_eq!(config.providers[2].kind, LlmProviderKind::Gemini);
+
+    for (kind, canonical) in [
+        (LlmProviderKind::OpenAiCompatible, "\"open_ai_compatible\""),
+        (LlmProviderKind::OpenAiResponses, "\"open_ai_responses\""),
+        (LlmProviderKind::Anthropic, "\"anthropic\""),
+        (LlmProviderKind::Gemini, "\"gemini\""),
+        (LlmProviderKind::Ollama, "\"ollama\""),
+        (LlmProviderKind::Static, "\"static\""),
+    ] {
+        assert_eq!(serde_json::to_string(&kind).unwrap(), canonical);
+        assert_eq!(
+            serde_json::from_str::<LlmProviderKind>(canonical).unwrap(),
+            kind
+        );
+    }
+}

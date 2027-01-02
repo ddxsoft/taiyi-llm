@@ -1,0 +1,86 @@
+{
+  "providers": [
+    {
+      "provider_id": "openai-responses",
+      "display_name": "OpenAI Responses",
+      "provider_kind": "open_ai_responses",
+      "source": {
+        "name": "taiyi-fixture",
+        "effective_date": "2027-01-02",
+        "url": null,
+        "metadata": {
+          "scope": "example"
+        }
+      },
+      "models": [
+        {
+          "provider_id": "openai-responses",
+          "model_id": "gpt-5",
+          "display_name": "GPT-5 (Responses API)",
+          "context_window_tokens": 400000,
+          "max_output_tokens": 128000,
+          "input_modalities": ["text", "image"],
+          "output_modalities": ["text"],
+          "capabilities": {
+            "supports_tools": true,
+            "supports_streaming": true,
+            "supports_json_mode": true,
+            "supports_structured_outputs": true,
+            "supports_reasoning": true,
+            "supports_prompt_caching": true,
+            "supports_vision": true,
+            "supports_image_input": true,
+            "supports_audio_input": false,
+            "supports_file_input": false,
+            "supports_system_prompt": true
+          },
+          "cost": {
+            "input_token_price": {
+              "amount_microunits": 1250,
+              "currency": "USD",
+              "unit": "per_million_tokens"
+            },
+            "cached_input_token_price": {
+              "amount_microunits": 125,
+              "currency": "USD",
+              "unit": "per_million_tokens"
+            },
+            "output_token_price": {
+              "amount_microunits": 10000,
+              "currency": "USD",
+              "unit": "per_million_tokens"
+            },
+            "reasoning_token_price": {
+              "amount_microunits": 10000,
+              "currency": "USD",
+              "unit": "per_million_tokens"
+            },
+            "effective_date": "2027-01-02",
+            "source": {
+              "name": "taiyi-fixture",
+              "effective_date": "2027-01-02",
+              "url": null,
+              "metadata": {
+                "scope": "example"
+              }
+            }
+          },
+          "source": {
+            "name": "taiyi-fixture",
+            "effective_date": "2027-01-02",
+            "url": null,
+            "metadata": {
+              "scope": "example"
+            }
+          },
+          "metadata": {
+            "family": "gpt-5"
+          }
+        }
+      ],
+      "metadata": {
+        "adapter": "openai_responses"
+      }
+    }
+  ]
+}

@@ -734,7 +734,7 @@ impl crate::sse::Parser for OpenAiParser {
         if data.trim() == "[DONE]" {
             self.done = true;
             if !self.saw_end {
-                return vec![Err(self.eof(cx))];
+                return vec![Err(self.eof_error(cx))];
             }
             let mut events = Vec::new();
             for id in std::mem::take(&mut self.tools.open_ids) {
@@ -811,7 +811,13 @@ impl crate::sse::Parser for OpenAiParser {
     fn done(&self) -> bool {
         self.done
     }
-    fn eof(&self, cx: &crate::sse::Context) -> LlmError {
+    fn on_eof(&mut self, cx: &crate::sse::Context) -> Vec<Result<LlmStreamEvent, LlmError>> {
+        vec![Err(self.eof_error(cx))]
+    }
+}
+
+impl OpenAiParser {
+    fn eof_error(&self, cx: &crate::sse::Context) -> LlmError {
         cx.error(
             taiyi_llm_core::LlmFailureKind::Transient,
             "openai-compatible stream ended before completion marker",
